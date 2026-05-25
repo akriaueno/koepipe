@@ -1,10 +1,14 @@
 use std::{env, path::Path};
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
+use tokio_util::io::ReaderStream;
 
-use crate::core::{AudioFile, KoePipeError, ProviderConfig, Result, Transcriber, Transcript};
+use crate::core::{
+    AudioFile, KoePipeError, ProviderConfig, Result, StreamingTranscriber, Transcriber, Transcript,
+};
 
 pub struct OpenAiCompatibleTranscriber {
     client: reqwest::Client,
@@ -45,19 +49,7 @@ impl Transcriber for OpenAiCompatibleTranscriber {
             ))
         })?;
 
-        let bytes = tokio::fs::read(&audio.path)
-            .await
-            .map_err(|source| KoePipeError::io(&audio.path, source))?;
-        let file_name = audio
-            .path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("recording.wav")
-            .to_string();
-        let part = Part::bytes(bytes)
-            .file_name(file_name)
-            .mime_str(&audio.mime_type)
-            .map_err(|err| KoePipeError::Transcription(err.to_string()))?;
+        let part = audio_part(audio).await?;
         let form = Form::new()
             .text("model", self.model.clone())
             .text("response_format", "json")
@@ -94,6 +86,75 @@ impl Transcriber for OpenAiCompatibleTranscriber {
     }
 }
 
+#[async_trait]
+impl StreamingTranscriber for OpenAiCompatibleTranscriber {
+    async fn transcribe_streaming(
+        &self,
+        audio: &AudioFile,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript> {
+        let api_key = env::var(&self.api_key_env).map_err(|_| {
+            KoePipeError::Config(format!(
+                "environment variable `{}` is not set",
+                self.api_key_env
+            ))
+        })?;
+
+        let part = audio_part(audio).await?;
+        let form = Form::new()
+            .text("model", self.model.clone())
+            .text("response_format", "json")
+            .text("stream", "true")
+            .part("file", part);
+
+        let response = self
+            .client
+            .post(self.endpoint())
+            .bearer_auth(api_key)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|err| KoePipeError::Transcription(err.to_string()))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .map_err(|err| KoePipeError::Transcription(err.to_string()))?;
+            return Err(KoePipeError::Transcription(format!(
+                "provider returned HTTP {status}: {body}"
+            )));
+        }
+
+        let mut pending = String::new();
+        let mut text = String::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|err| KoePipeError::Transcription(err.to_string()))?;
+            let chunk = String::from_utf8_lossy(&chunk).replace("\r\n", "\n");
+            pending.push_str(&chunk);
+
+            while let Some(index) = pending.find("\n\n") {
+                let block = pending[..index].to_string();
+                pending.drain(..index + 2);
+                handle_transcription_stream_block(&block, &mut text, on_delta)?;
+            }
+        }
+
+        if !pending.trim().is_empty() {
+            handle_transcription_stream_block(&pending, &mut text, on_delta)?;
+        }
+
+        Ok(Transcript {
+            text,
+            language: None,
+            duration_ms: None,
+            provider: "openai-compatible".to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct OpenAiTranscriptionResponse {
     text: String,
@@ -103,7 +164,113 @@ struct OpenAiTranscriptionResponse {
     duration_ms: Option<u64>,
 }
 
+async fn audio_part(audio: &AudioFile) -> Result<Part> {
+    let file = tokio::fs::File::open(&audio.path)
+        .await
+        .map_err(|source| KoePipeError::io(&audio.path, source))?;
+    let file_name = audio
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("recording.wav")
+        .to_string();
+    let stream = ReaderStream::new(file);
+    Part::stream(reqwest::Body::wrap_stream(stream))
+        .file_name(file_name)
+        .mime_str(&audio.mime_type)
+        .map_err(|err| KoePipeError::Transcription(err.to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiTranscriptionStreamEvent {
+    #[serde(rename = "type")]
+    event_type: String,
+    #[serde(default)]
+    delta: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    transcript: Option<String>,
+}
+
+fn handle_transcription_stream_block(
+    block: &str,
+    text: &mut String,
+    on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+) -> Result<()> {
+    let Some(data) = sse_data(block) else {
+        return Ok(());
+    };
+    if data == "[DONE]" {
+        return Ok(());
+    }
+
+    let event: OpenAiTranscriptionStreamEvent = serde_json::from_str(&data)
+        .map_err(|err| KoePipeError::Transcription(format!("invalid stream event: {err}")))?;
+    match event.event_type.as_str() {
+        "transcript.text.delta" => {
+            if let Some(delta) = event.delta {
+                text.push_str(&delta);
+                on_delta(&delta);
+            }
+        }
+        "transcript.text.done" => {
+            if let Some(done) = event.text.or(event.transcript) {
+                *text = done;
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn sse_data(block: &str) -> Option<String> {
+    let mut data = String::new();
+    for line in block.lines() {
+        let Some(value) = line.strip_prefix("data:") else {
+            continue;
+        };
+        if !data.is_empty() {
+            data.push('\n');
+        }
+        data.push_str(value.trim_start());
+    }
+
+    if data.is_empty() { None } else { Some(data) }
+}
+
 #[allow(dead_code)]
 fn extension(path: &Path) -> Option<&str> {
     path.extension().and_then(|ext| ext.to_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_transcription_stream_delta_and_done_events() {
+        let mut text = String::new();
+        let mut deltas = Vec::new();
+        let mut on_delta = |delta: &str| deltas.push(delta.to_string());
+
+        handle_transcription_stream_block(
+            r#"event: transcript.text.delta
+data: {"type":"transcript.text.delta","delta":"hello "}
+"#,
+            &mut text,
+            &mut on_delta,
+        )
+        .expect("delta should parse");
+        handle_transcription_stream_block(
+            r#"data: {"type":"transcript.text.done","text":"hello world"}"#,
+            &mut text,
+            &mut on_delta,
+        )
+        .expect("done should parse");
+
+        assert_eq!(deltas, ["hello "]);
+        assert_eq!(text, "hello world");
+    }
 }

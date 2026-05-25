@@ -11,9 +11,11 @@ use koepipe::{
     ui::AppShell,
 };
 #[cfg(feature = "gui")]
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(feature = "gui")]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+#[cfg(feature = "gui")]
+use tokio::sync::Mutex;
 
 #[derive(Debug, Parser)]
 #[command(name = "koepipe")]
@@ -136,7 +138,17 @@ struct RecordReport {
 struct GuiState {
     config_path: String,
     shortcut: String,
+    recording: Mutex<Option<GuiShell>>,
 }
+
+#[cfg(feature = "gui")]
+type GuiShell = AppShell<
+    LinuxAudioRecorder,
+    OpenAiCompatibleTranscriber,
+    LinuxClipboard,
+    LinuxPasteInjector,
+    LinuxNotifier,
+>;
 
 #[cfg(feature = "gui")]
 #[tauri::command]
@@ -172,34 +184,56 @@ async fn check_environment(config_path: String) -> std::result::Result<Permissio
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-async fn record_once(
+async fn start_recording(
+    state: State<'_, GuiState>,
     config_path: String,
-    seconds: u64,
-) -> std::result::Result<RecordReport, String> {
-    record_with_config(config_path, seconds).await
+) -> std::result::Result<(), String> {
+    begin_recording(&state, config_path).await
 }
 
 #[cfg(feature = "gui")]
-async fn record_with_config(
-    config_path: String,
-    seconds: u64,
+#[tauri::command]
+async fn stop_recording(
+    app: AppHandle,
+    state: State<'_, GuiState>,
 ) -> std::result::Result<RecordReport, String> {
-    let config = Config::load(config_path)
+    finish_recording(&app, &state).await
+}
+
+#[cfg(feature = "gui")]
+async fn begin_recording(state: &GuiState, config_path: String) -> std::result::Result<(), String> {
+    let mut recording = state.recording.lock().await;
+    if recording.is_some() {
+        return Ok(());
+    }
+
+    let mut shell = build_gui_shell(config_path).await?;
+    shell
+        .start_recording()
         .await
         .map_err(|err| err.to_string())?;
-    let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)
-        .map_err(|err| err.to_string())?;
-    let clipboard = LinuxClipboard::auto().map_err(|err| err.to_string())?;
-    let mut shell = AppShell::new(
-        LinuxAudioRecorder::new(),
-        transcriber,
-        clipboard,
-        LinuxPasteInjector,
-        LinuxNotifier,
-        &config,
-    );
+    *recording = Some(shell);
+    Ok(())
+}
+
+#[cfg(feature = "gui")]
+async fn finish_recording(
+    app: &AppHandle,
+    state: &GuiState,
+) -> std::result::Result<RecordReport, String> {
+    let mut shell = {
+        let mut recording = state.recording.lock().await;
+        recording
+            .take()
+            .ok_or_else(|| "recording is not running".to_string())?
+    };
+
+    let app = app.clone();
+    let mut on_delta = move |delta: &str| {
+        let _ = app.emit("koepipe://record-delta", delta);
+    };
     let transcript = shell
-        .record_for(Duration::from_secs(seconds.clamp(1, 30)))
+        .stop_and_insert_streaming(&mut on_delta)
         .await
         .map_err(|err| err.to_string())?;
 
@@ -208,6 +242,24 @@ async fn record_with_config(
         provider: transcript.provider,
         char_count: transcript.text.chars().count(),
     })
+}
+
+#[cfg(feature = "gui")]
+async fn build_gui_shell(config_path: String) -> std::result::Result<GuiShell, String> {
+    let config = Config::load(config_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)
+        .map_err(|err| err.to_string())?;
+    let clipboard = LinuxClipboard::auto().map_err(|err| err.to_string())?;
+    Ok(AppShell::new(
+        LinuxAudioRecorder::new(),
+        transcriber,
+        clipboard,
+        LinuxPasteInjector,
+        LinuxNotifier,
+        &config,
+    ))
 }
 
 #[cfg(feature = "gui")]
@@ -222,6 +274,7 @@ fn run_gui(config: PathBuf) -> Result<()> {
         .manage(GuiState {
             config_path,
             shortcut: shortcut.clone(),
+            recording: Mutex::new(None),
         })
         .setup(move |app| {
             let shortcut_for_handler = shortcut.clone();
@@ -229,23 +282,40 @@ fn run_gui(config: PathBuf) -> Result<()> {
             let register_result = app.global_shortcut().on_shortcut(
                 shortcut.as_str(),
                 move |app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        eprintln!("koepipe shortcut pressed: {shortcut_for_handler}");
-                        let app = app.clone();
-                        let shortcut = shortcut_for_handler.clone();
-                        let config_path = config_path_for_handler.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = app.emit("koepipe://record-started", &shortcut);
-                            match record_with_config(config_path, 5).await {
-                                Ok(report) => {
-                                    let _ = app.emit("koepipe://record-finished", report);
+                    let app = app.clone();
+                    let shortcut = shortcut_for_handler.clone();
+                    let config_path = config_path_for_handler.clone();
+                    match event.state {
+                        ShortcutState::Pressed => {
+                            eprintln!("koepipe shortcut pressed: {shortcut}");
+                            tauri::async_runtime::spawn(async move {
+                                let state = app.state::<GuiState>();
+                                match begin_recording(&state, config_path).await {
+                                    Ok(()) => {
+                                        let _ = app.emit("koepipe://record-started", &shortcut);
+                                    }
+                                    Err(error) => {
+                                        let _ = app.emit("koepipe://record-error", error);
+                                    }
                                 }
-                                Err(error) => {
-                                    let _ = app.emit("koepipe://record-error", error);
+                            });
+                        }
+                        ShortcutState::Released => {
+                            eprintln!("koepipe shortcut released: {shortcut}");
+                            tauri::async_runtime::spawn(async move {
+                                let state = app.state::<GuiState>();
+                                let _ = app.emit("koepipe://record-stopping", &shortcut);
+                                match finish_recording(&app, &state).await {
+                                    Ok(report) => {
+                                        let _ = app.emit("koepipe://record-finished", report);
+                                    }
+                                    Err(error) => {
+                                        let _ = app.emit("koepipe://record-error", error);
+                                    }
                                 }
-                            }
-                        });
-                    }
+                            });
+                        }
+                    };
                 },
             );
 
@@ -259,7 +329,8 @@ fn run_gui(config: PathBuf) -> Result<()> {
             default_config,
             default_shortcut,
             check_environment,
-            record_once
+            start_recording,
+            stop_recording
         ])
         .run(tauri::generate_context!())
         .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))

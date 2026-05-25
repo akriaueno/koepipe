@@ -11,7 +11,7 @@ pub use error::{KoePipeError, Result};
 pub use service::KoePipeService;
 pub use traits::{
     ActiveAppDetector, AudioRecorder, AutostartManager, Clipboard, HotkeyManager, Notifier,
-    PermissionChecker, Postprocessor, TextInjector, Transcriber,
+    PermissionChecker, Postprocessor, StreamingTranscriber, TextInjector, Transcriber,
 };
 pub use types::{
     ActiveApp, AppStatus, AudioFile, Hotkey, HotkeyEvent, KeyChord, PasteFallback, PasteMode,

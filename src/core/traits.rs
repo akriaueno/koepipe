@@ -16,6 +16,15 @@ pub trait Transcriber: Send + Sync {
     async fn transcribe(&self, audio: &AudioFile) -> Result<Transcript>;
 }
 
+#[async_trait]
+pub trait StreamingTranscriber: Transcriber {
+    async fn transcribe_streaming(
+        &self,
+        audio: &AudioFile,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript>;
+}
+
 pub trait Postprocessor: Send + Sync {
     fn postprocess(&self, transcript: Transcript) -> Result<Transcript>;
 }

@@ -10,8 +10,7 @@
     <main class="shell">
       <section class="status-panel">
         <div>
-          <p class="eyebrow">KoePipe</p>
-          <h1>Voice Insert Control</h1>
+          <h1>KOEPIPE</h1>
         </div>
         <div class="status-pill" id="status-pill">
           <span class="dot" id="status-dot"></span>
@@ -24,12 +23,8 @@
           <span>Config</span>
           <input id="config-path" value="koepipe.toml" autocomplete="off" />
         </label>
-        <label class="field small">
-          <span>Seconds</span>
-          <input id="seconds" type="number" min="1" max="30" value="5" />
-        </label>
         <button id="check-button" class="secondary">Check</button>
-        <button id="record-button" class="primary">Record</button>
+        <button id="record-button" class="primary">Hold Record</button>
       </section>
 
       <section class="shortcut-strip">
@@ -74,6 +69,10 @@
             <div>
               <dt>Transcript</dt>
               <dd id="last-length">-</dd>
+            </div>
+            <div class="transcript-row">
+              <dt>Live</dt>
+              <dd id="live-transcript">-</dd>
             </div>
           </dl>
         </article>

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::core::{
-    AppStatus, AudioRecorder, Clipboard, Config, KoePipeService, Notifier, PasteMode, Result,
-    TextInjector, Transcriber, Transcript,
+    AppStatus, AudioFile, AudioRecorder, Clipboard, Config, KoePipeService, Notifier, PasteMode,
+    Result, StreamingTranscriber, TextInjector, Transcriber, Transcript,
 };
 
 pub struct AppShell<R, T, C, I, N> {
@@ -43,6 +43,43 @@ where
     pub async fn record_for(&mut self, duration: Duration) -> Result<Transcript> {
         self.service
             .record_for_and_insert(duration, self.paste_mode.clone())
+            .await
+    }
+
+    pub async fn start_recording(&mut self) -> Result<()> {
+        self.service.start_recording().await
+    }
+
+    pub async fn stop_recording(&mut self) -> Result<AudioFile> {
+        self.service.stop_recording().await
+    }
+
+    pub async fn stop_and_insert(&mut self) -> Result<Transcript> {
+        self.service.stop_and_insert(self.paste_mode.clone()).await
+    }
+
+    pub async fn stop_and_insert_streaming(
+        &mut self,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript>
+    where
+        T: StreamingTranscriber,
+    {
+        self.service
+            .stop_and_insert_streaming(self.paste_mode.clone(), on_delta)
+            .await
+    }
+
+    pub async fn insert_audio_streaming(
+        &mut self,
+        audio: &AudioFile,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript>
+    where
+        T: StreamingTranscriber,
+    {
+        self.service
+            .insert_audio_streaming(audio, self.paste_mode.clone(), on_delta)
             .await
     }
 
