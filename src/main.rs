@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use clap::{Parser, Subcommand};
 use koepipe::{
-    core::{AudioFile, Config, PermissionChecker, Result, Transcriber},
+    core::{AppStatus, AudioFile, Config, PermissionChecker, Result, Transcriber},
     platform::linux::{
         LinuxAudioRecorder, LinuxClipboard, LinuxNotifier, LinuxPasteInjector,
         LinuxPermissionChecker,
@@ -67,11 +67,29 @@ async fn main() -> Result<()> {
                 &config,
             );
             let transcript = shell.record_for(Duration::from_secs(seconds)).await?;
-            println!(
-                "inserted transcript from {} ({} chars)",
-                transcript.provider,
-                transcript.text.chars().count()
-            );
+            match shell.status() {
+                AppStatus::Inserted => {
+                    println!(
+                        "inserted transcript from {} ({} chars)",
+                        transcript.provider,
+                        transcript.text.chars().count()
+                    );
+                }
+                AppStatus::ClipboardOnly => {
+                    println!(
+                        "copied transcript from {} to clipboard; paste injection failed ({} chars)",
+                        transcript.provider,
+                        transcript.text.chars().count()
+                    );
+                }
+                status => {
+                    println!(
+                        "finished with status {status:?} from {} ({} chars)",
+                        transcript.provider,
+                        transcript.text.chars().count()
+                    );
+                }
+            }
         }
         Command::TranscribeFile { audio, config } => {
             let config = Config::load(config).await?;

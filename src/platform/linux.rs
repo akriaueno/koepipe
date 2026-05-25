@@ -1,7 +1,6 @@
 use std::{
     env,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{ExitStatus, Stdio},
 };
 
@@ -188,6 +187,12 @@ impl Clipboard for LinuxClipboard {
 #[derive(Debug, Clone, Default)]
 pub struct LinuxPasteInjector;
 
+impl LinuxPasteInjector {
+    pub fn is_available() -> bool {
+        command_exists("xdotool") || command_exists("wtype")
+    }
+}
+
 #[async_trait]
 impl TextInjector for LinuxPasteInjector {
     async fn paste_at_cursor(&self, mode: PasteMode) -> Result<()> {
@@ -197,7 +202,7 @@ impl TextInjector for LinuxPasteInjector {
                 PasteMode::Terminal => "ctrl+shift+v".to_string(),
                 PasteMode::Custom(chord) => chord_to_xdotool(&chord.modifiers, &chord.key),
             };
-            return run_checked("xdotool", &["key", &key]).await.map(|_| ());
+            return spawn_delayed("xdotool", &["key", "--clearmodifiers", &key]).map(|_| ());
         }
 
         if command_exists("wtype") {
@@ -214,7 +219,7 @@ impl TextInjector for LinuxPasteInjector {
                     ));
                 }
             };
-            return run_checked("wtype", &args).await.map(|_| ());
+            return spawn_delayed("wtype", &args).map(|_| ());
         }
 
         Err(KoePipeError::Paste(
@@ -232,8 +237,7 @@ impl PermissionChecker for LinuxPermissionChecker {
         let clipboard = (command_exists("wl-copy") && command_exists("wl-paste"))
             || command_exists("xclip")
             || command_exists("xsel");
-        let paste_injection =
-            command_exists("xdotool") || command_exists("wtype") || writable("/dev/uinput");
+        let paste_injection = LinuxPasteInjector::is_available();
         let microphone =
             command_exists("parecord") || command_exists("arecord") || command_exists("ffmpeg");
         let hotkey = true;
@@ -246,7 +250,7 @@ impl PermissionChecker for LinuxPermissionChecker {
             missing.push("clipboard command: wl-copy/wl-paste, xclip, or xsel".to_string());
         }
         if !paste_injection {
-            missing.push("paste injector: xdotool, wtype, or writable /dev/uinput".to_string());
+            missing.push("paste injector command: xdotool on X11 or wtype on Wayland".to_string());
         }
         Ok(PermissionStatus {
             microphone,
@@ -473,13 +477,19 @@ async fn read_stdout(program: &str, args: &[&str]) -> Result<String> {
         .map_err(|err| KoePipeError::Clipboard(format!("clipboard text is not UTF-8: {err}")))
 }
 
-async fn run_checked(program: &str, args: &[&str]) -> Result<()> {
-    let output = Command::new(program)
+fn spawn_delayed(program: &str, args: &[&str]) -> Result<()> {
+    Command::new("sh")
+        .arg("-c")
+        .arg("sleep 0.20; exec \"$@\"")
+        .arg("koepipe-delayed-paste")
+        .arg(program)
         .args(args)
-        .output()
-        .await
-        .map_err(|err| KoePipeError::Paste(format!("failed to run `{program}`: {err}")))?;
-    process_result(program, output.status, output.stderr, KoePipeError::Paste)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| KoePipeError::Paste(format!("failed to schedule `{program}`: {err}")))?;
+    Ok(())
 }
 
 async fn run_notification(title: &str, message: &str) -> Result<()> {
@@ -534,12 +544,6 @@ fn data_home() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from(".local/share"))
-}
-
-fn writable(path: impl AsRef<Path>) -> bool {
-    std::fs::metadata(path)
-        .map(|metadata| metadata.permissions().mode() & 0o222 != 0)
-        .unwrap_or(false)
 }
 
 fn chord_to_xdotool(modifiers: &[String], key: &str) -> String {

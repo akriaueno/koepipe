@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::core::{
-    AudioRecorder, Clipboard, Config, KoePipeService, Notifier, PasteMode, Result, TextInjector,
-    Transcriber, Transcript,
+    AppStatus, AudioRecorder, Clipboard, Config, KoePipeService, Notifier, PasteMode, Result,
+    TextInjector, Transcriber, Transcript,
 };
 
 pub struct AppShell<R, T, C, I, N> {
@@ -44,6 +44,10 @@ where
         self.service
             .record_for_and_insert(duration, self.paste_mode.clone())
             .await
+    }
+
+    pub fn status(&self) -> &AppStatus {
+        self.service.status()
     }
 }
 
