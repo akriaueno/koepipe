@@ -203,7 +203,7 @@ async function boot() {
   try {
     configPath.value = await invoke("default_config");
     shortcutText.textContent = await invoke("default_shortcut");
-    await listen("koepipe://record-started", (event) => {
+    await listen("koepipe-record-started", (event) => {
       liveText = "";
       liveTranscript.textContent = "-";
       setShortcutActive(true);
@@ -212,25 +212,25 @@ async function boot() {
       setStatus("Recording", "busy");
       addLog(`Shortcut ${event.payload} pressed`);
     });
-    await listen("koepipe://record-stopping", (event) => {
+    await listen("koepipe-record-stopping", (event) => {
       setRecording(false);
       setTranscribing(true);
       setShortcutActive(false);
       setStatus("Transcribing", "busy");
       addLog(`Shortcut ${event.payload} released`);
     });
-    await listen("koepipe://record-delta", (event) => {
+    await listen("koepipe-record-delta", (event) => {
       liveText += event.payload;
       liveTranscript.textContent = liveText || "-";
     });
-    await listen("koepipe://record-finished", (event) => {
+    await listen("koepipe-record-finished", (event) => {
       applyRecordResult(event.payload);
       setRecording(false);
       setTranscribing(false);
       setShortcutActive(false);
       setPending(false);
     });
-    await listen("koepipe://record-error", (event) => {
+    await listen("koepipe-record-error", (event) => {
       addLog(String(event.payload), "error");
       setStatus("Error", "error");
       setRecording(false);

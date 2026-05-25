@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Allow the main KoePipe window to use Tauri core APIs required by the GUI.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:event:default"]
+}

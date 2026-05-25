@@ -142,6 +142,27 @@ struct GuiState {
 }
 
 #[cfg(feature = "gui")]
+const GUI_RECORD_STARTED: &str = "koepipe-record-started";
+#[cfg(feature = "gui")]
+const GUI_RECORD_STOPPING: &str = "koepipe-record-stopping";
+#[cfg(feature = "gui")]
+const GUI_RECORD_DELTA: &str = "koepipe-record-delta";
+#[cfg(feature = "gui")]
+const GUI_RECORD_FINISHED: &str = "koepipe-record-finished";
+#[cfg(feature = "gui")]
+const GUI_RECORD_ERROR: &str = "koepipe-record-error";
+
+#[cfg(feature = "gui")]
+fn emit_gui<S>(app: &AppHandle, event: &str, payload: S)
+where
+    S: serde::Serialize + Clone,
+{
+    if let Err(err) = app.emit(event, payload) {
+        eprintln!("koepipe warning: failed to emit GUI event `{event}`: {err}");
+    }
+}
+
+#[cfg(feature = "gui")]
 type GuiShell = AppShell<
     LinuxAudioRecorder,
     OpenAiCompatibleTranscriber,
@@ -230,7 +251,7 @@ async fn finish_recording(
 
     let app = app.clone();
     let mut on_delta = move |delta: &str| {
-        let _ = app.emit("koepipe://record-delta", delta);
+        emit_gui(&app, GUI_RECORD_DELTA, delta);
     };
     let transcript = shell
         .stop_and_insert_streaming(&mut on_delta)
@@ -289,13 +310,12 @@ fn run_gui(config: PathBuf) -> Result<()> {
                         ShortcutState::Pressed => {
                             eprintln!("koepipe shortcut pressed: {shortcut}");
                             tauri::async_runtime::spawn(async move {
+                                emit_gui(&app, GUI_RECORD_STARTED, &shortcut);
                                 let state = app.state::<GuiState>();
                                 match begin_recording(&state, config_path).await {
-                                    Ok(()) => {
-                                        let _ = app.emit("koepipe://record-started", &shortcut);
-                                    }
+                                    Ok(()) => {}
                                     Err(error) => {
-                                        let _ = app.emit("koepipe://record-error", error);
+                                        emit_gui(&app, GUI_RECORD_ERROR, error);
                                     }
                                 }
                             });
@@ -304,13 +324,13 @@ fn run_gui(config: PathBuf) -> Result<()> {
                             eprintln!("koepipe shortcut released: {shortcut}");
                             tauri::async_runtime::spawn(async move {
                                 let state = app.state::<GuiState>();
-                                let _ = app.emit("koepipe://record-stopping", &shortcut);
+                                emit_gui(&app, GUI_RECORD_STOPPING, &shortcut);
                                 match finish_recording(&app, &state).await {
                                     Ok(report) => {
-                                        let _ = app.emit("koepipe://record-finished", report);
+                                        emit_gui(&app, GUI_RECORD_FINISHED, report);
                                     }
                                     Err(error) => {
-                                        let _ = app.emit("koepipe://record-error", error);
+                                        emit_gui(&app, GUI_RECORD_ERROR, error);
                                     }
                                 }
                             });
