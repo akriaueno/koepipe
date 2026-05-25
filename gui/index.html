@@ -12,10 +12,6 @@
         <div>
           <h1>KOEPIPE</h1>
         </div>
-        <div class="status-pill" id="status-pill">
-          <span class="dot" id="status-dot"></span>
-          <span id="status-text">Idle</span>
-        </div>
       </section>
 
       <section class="controls">
@@ -24,10 +20,13 @@
           <input id="config-path" value="koepipe.toml" autocomplete="off" />
         </label>
         <button id="check-button" class="secondary">Check</button>
-        <button id="record-button" class="primary">Hold Record</button>
+        <button id="record-button" class="primary" data-state="ready">
+          <span class="record-dot"></span>
+          <span id="record-button-text">Hold Record</span>
+        </button>
       </section>
 
-      <section class="shortcut-strip">
+      <section class="shortcut-strip" id="shortcut-strip">
         <span>Global shortcut</span>
         <strong id="shortcut-text">Loading</strong>
       </section>

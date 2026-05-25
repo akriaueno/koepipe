@@ -4,10 +4,10 @@ const listen = window.__TAURI__.event.listen;
 const configPath = document.querySelector("#config-path");
 const checkButton = document.querySelector("#check-button");
 const recordButton = document.querySelector("#record-button");
+const recordButtonText = document.querySelector("#record-button-text");
 const clearLogButton = document.querySelector("#clear-log");
 const shortcutText = document.querySelector("#shortcut-text");
-const statusPill = document.querySelector("#status-pill");
-const statusText = document.querySelector("#status-text");
+const shortcutStrip = document.querySelector("#shortcut-strip");
 const log = document.querySelector("#log");
 
 const lastResult = document.querySelector("#last-result");
@@ -16,12 +16,23 @@ const lastLength = document.querySelector("#last-length");
 const liveTranscript = document.querySelector("#live-transcript");
 let pending = false;
 let recording = false;
-let configuredShortcut = "";
+let transcribing = false;
+let shortcutActive = false;
 let liveText = "";
 
-function setStatus(text, tone = "idle") {
-  statusText.textContent = text;
-  statusPill.className = `status-pill ${tone}`;
+function displayStatus(status) {
+  switch (status) {
+    case "Inserted":
+      return "Pasted";
+    case "ClipboardOnly":
+      return "Copied";
+    default:
+      return status;
+  }
+}
+
+function setStatus(_text, tone = "idle") {
+  document.body.dataset.tone = tone;
 }
 
 function addLog(message, tone = "") {
@@ -32,11 +43,18 @@ function addLog(message, tone = "") {
 }
 
 function refreshControls() {
-  checkButton.disabled = pending || recording;
-  configPath.disabled = pending || recording;
-  recordButton.disabled = pending && !recording;
+  checkButton.disabled = pending || recording || transcribing;
+  configPath.disabled = pending || recording || transcribing;
+  recordButton.disabled = transcribing || (pending && !recording);
   recordButton.classList.toggle("recording", recording);
-  recordButton.textContent = recording ? "Release to Stop" : "Hold Record";
+  recordButton.classList.toggle("transcribing", transcribing);
+  recordButton.dataset.state = transcribing ? "transcribing" : recording ? "recording" : "ready";
+  recordButtonText.textContent = transcribing
+    ? "Transcribing..."
+    : recording
+      ? "Recording..."
+      : "Hold Record";
+  shortcutStrip.classList.toggle("active", shortcutActive || recording);
 }
 
 function setPending(isPending) {
@@ -49,22 +67,14 @@ function setRecording(isRecording) {
   refreshControls();
 }
 
-function matchesShortcut(event, shortcut) {
-  const parts = shortcut.toLowerCase().split("+");
-  const key = parts.at(-1);
-  const wantsCtrl = parts.includes("ctrl") || parts.includes("control");
-  const wantsAlt = parts.includes("alt");
-  const wantsShift = parts.includes("shift");
-  const wantsMeta = parts.includes("meta") || parts.includes("cmd") || parts.includes("command");
-  const pressedKey = event.code === "Space" ? "space" : event.key.toLowerCase();
+function setTranscribing(isTranscribing) {
+  transcribing = isTranscribing;
+  refreshControls();
+}
 
-  return (
-    pressedKey === key &&
-    event.ctrlKey === wantsCtrl &&
-    event.altKey === wantsAlt &&
-    event.shiftKey === wantsShift &&
-    event.metaKey === wantsMeta
-  );
+function setShortcutActive(isActive) {
+  shortcutActive = isActive;
+  refreshControls();
 }
 
 function updateChecks(report) {
@@ -87,11 +97,12 @@ function updateChecks(report) {
 }
 
 function applyRecordResult(result) {
-  lastResult.textContent = result.status;
+  const status = displayStatus(result.status);
+  lastResult.textContent = status;
   lastProvider.textContent = result.provider;
   lastLength.textContent = `${result.char_count} chars`;
-  setStatus(result.status, result.status === "Inserted" || result.status === "ClipboardOnly" ? "ok" : "error");
-  addLog(`${result.status}: ${result.char_count} chars from ${result.provider}`, "ok");
+  setStatus(status, result.status === "Inserted" || result.status === "ClipboardOnly" ? "ok" : "error");
+  addLog(`${status}: ${result.char_count} chars from ${result.provider}`, "ok");
 }
 
 async function checkEnvironment() {
@@ -117,6 +128,7 @@ async function startHold(source) {
   }
 
   setPending(true);
+  setTranscribing(false);
   setStatus("Recording", "busy");
   liveText = "";
   liveTranscript.textContent = "-";
@@ -140,6 +152,7 @@ async function stopHold(source) {
   }
 
   setPending(true);
+  setTranscribing(true);
   setStatus("Transcribing", "busy");
   addLog(`${source} recording stopped`);
   try {
@@ -150,6 +163,8 @@ async function stopHold(source) {
     setStatus("Error", "error");
   } finally {
     setRecording(false);
+    setTranscribing(false);
+    setShortcutActive(false);
     setPending(false);
   }
 }
@@ -187,16 +202,20 @@ clearLogButton.addEventListener("click", () => {
 async function boot() {
   try {
     configPath.value = await invoke("default_config");
-    configuredShortcut = await invoke("default_shortcut");
-    shortcutText.textContent = configuredShortcut;
+    shortcutText.textContent = await invoke("default_shortcut");
     await listen("koepipe://record-started", (event) => {
       liveText = "";
       liveTranscript.textContent = "-";
+      setShortcutActive(true);
+      setTranscribing(false);
       setRecording(true);
       setStatus("Recording", "busy");
       addLog(`Shortcut ${event.payload} pressed`);
     });
     await listen("koepipe://record-stopping", (event) => {
+      setRecording(false);
+      setTranscribing(true);
+      setShortcutActive(false);
       setStatus("Transcribing", "busy");
       addLog(`Shortcut ${event.payload} released`);
     });
@@ -207,12 +226,16 @@ async function boot() {
     await listen("koepipe://record-finished", (event) => {
       applyRecordResult(event.payload);
       setRecording(false);
+      setTranscribing(false);
+      setShortcutActive(false);
       setPending(false);
     });
     await listen("koepipe://record-error", (event) => {
       addLog(String(event.payload), "error");
       setStatus("Error", "error");
       setRecording(false);
+      setTranscribing(false);
+      setShortcutActive(false);
       setPending(false);
     });
   } catch (error) {
@@ -220,25 +243,5 @@ async function boot() {
   }
   await checkEnvironment();
 }
-
-window.addEventListener("keydown", (event) => {
-  if (!configuredShortcut || !matchesShortcut(event, configuredShortcut)) {
-    return;
-  }
-
-  event.preventDefault();
-  if (!event.repeat) {
-    startHold(`Window shortcut ${configuredShortcut}`);
-  }
-});
-
-window.addEventListener("keyup", (event) => {
-  if (!configuredShortcut || !matchesShortcut(event, configuredShortcut)) {
-    return;
-  }
-
-  event.preventDefault();
-  stopHold(`Window shortcut ${configuredShortcut}`);
-});
 
 boot();
