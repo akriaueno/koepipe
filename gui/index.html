@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KoePipe</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="status-panel">
+        <div>
+          <p class="eyebrow">KoePipe</p>
+          <h1>Voice Insert Control</h1>
+        </div>
+        <div class="status-pill" id="status-pill">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">Idle</span>
+        </div>
+      </section>
+
+      <section class="controls">
+        <label class="field wide">
+          <span>Config</span>
+          <input id="config-path" value="koepipe.toml" autocomplete="off" />
+        </label>
+        <label class="field small">
+          <span>Seconds</span>
+          <input id="seconds" type="number" min="1" max="30" value="5" />
+        </label>
+        <button id="check-button" class="secondary">Check</button>
+        <button id="record-button" class="primary">Record</button>
+      </section>
+
+      <section class="shortcut-strip">
+        <span>Global shortcut</span>
+        <strong id="shortcut-text">Loading</strong>
+      </section>
+
+      <section class="grid">
+        <article class="readiness">
+          <h2>Environment</h2>
+          <div class="checks">
+            <div class="check-row" data-key="microphone">
+              <span>Microphone</span>
+              <strong>Unknown</strong>
+            </div>
+            <div class="check-row" data-key="clipboard">
+              <span>Clipboard</span>
+              <strong>Unknown</strong>
+            </div>
+            <div class="check-row" data-key="paste_injection">
+              <span>Paste Injection</span>
+              <strong>Unknown</strong>
+            </div>
+            <div class="check-row" data-key="hotkey">
+              <span>Hotkey Launcher</span>
+              <strong>Unknown</strong>
+            </div>
+          </div>
+        </article>
+
+        <article class="session">
+          <h2>Last Session</h2>
+          <dl>
+            <div>
+              <dt>Result</dt>
+              <dd id="last-result">No recording yet</dd>
+            </div>
+            <div>
+              <dt>Provider</dt>
+              <dd id="last-provider">-</dd>
+            </div>
+            <div>
+              <dt>Transcript</dt>
+              <dd id="last-length">-</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <section class="log-panel">
+        <div class="log-header">
+          <h2>Log</h2>
+          <button id="clear-log" class="ghost">Clear</button>
+        </div>
+        <ol id="log"></ol>
+      </section>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

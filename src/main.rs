@@ -10,6 +10,10 @@ use koepipe::{
     provider::OpenAiCompatibleTranscriber,
     ui::AppShell,
 };
+#[cfg(feature = "gui")]
+use tauri::{Emitter, State};
+#[cfg(feature = "gui")]
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[derive(Debug, Parser)]
 #[command(name = "koepipe")]
@@ -22,6 +26,10 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Check {
+        #[arg(long, default_value = "koepipe.toml")]
+        config: PathBuf,
+    },
+    Gui {
         #[arg(long, default_value = "koepipe.toml")]
         config: PathBuf,
     },
@@ -53,6 +61,9 @@ async fn main() -> Result<()> {
             for missing in status.missing {
                 println!("missing: {missing}");
             }
+        }
+        Command::Gui { config } => {
+            run_gui(config)?;
         }
         Command::Record { config, seconds } => {
             let config = Config::load(config).await?;
@@ -100,4 +111,150 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(feature = "gui")]
+#[derive(Debug, serde::Serialize)]
+struct PermissionReport {
+    microphone: bool,
+    clipboard: bool,
+    paste_injection: bool,
+    hotkey: bool,
+    ready: bool,
+    missing: Vec<String>,
+}
+
+#[cfg(feature = "gui")]
+#[derive(Debug, serde::Serialize)]
+struct RecordReport {
+    status: String,
+    provider: String,
+    char_count: usize,
+}
+
+#[cfg(feature = "gui")]
+struct GuiState {
+    config_path: String,
+    shortcut: String,
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn default_config(state: State<'_, GuiState>) -> String {
+    state.config_path.clone()
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn default_shortcut(state: State<'_, GuiState>) -> String {
+    state.shortcut.clone()
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn check_environment(config_path: String) -> std::result::Result<PermissionReport, String> {
+    Config::load(config_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    let status = LinuxPermissionChecker
+        .check()
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(PermissionReport {
+        microphone: status.microphone,
+        clipboard: status.clipboard,
+        paste_injection: status.paste_injection,
+        hotkey: status.hotkey,
+        ready: status.is_ready(),
+        missing: status.missing,
+    })
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn record_once(
+    config_path: String,
+    seconds: u64,
+) -> std::result::Result<RecordReport, String> {
+    let config = Config::load(config_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)
+        .map_err(|err| err.to_string())?;
+    let clipboard = LinuxClipboard::auto().map_err(|err| err.to_string())?;
+    let mut shell = AppShell::new(
+        LinuxAudioRecorder::new(),
+        transcriber,
+        clipboard,
+        LinuxPasteInjector,
+        LinuxNotifier,
+        &config,
+    );
+    let transcript = shell
+        .record_for(Duration::from_secs(seconds.clamp(1, 30)))
+        .await
+        .map_err(|err| err.to_string())?;
+
+    Ok(RecordReport {
+        status: format!("{:?}", shell.status()),
+        provider: transcript.provider,
+        char_count: transcript.text.chars().count(),
+    })
+}
+
+#[cfg(feature = "gui")]
+fn run_gui(config: PathBuf) -> Result<()> {
+    let config_path = config.to_string_lossy().to_string();
+    let shortcut = load_hotkey_for_gui(&config).unwrap_or_else(|err| {
+        eprintln!("koepipe warning: {err}");
+        "Ctrl+Shift+A".to_string()
+    });
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(GuiState {
+            config_path,
+            shortcut: shortcut.clone(),
+        })
+        .setup(move |app| {
+            let shortcut_for_handler = shortcut.clone();
+            let register_result = app.global_shortcut().on_shortcut(
+                shortcut.as_str(),
+                move |app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        let _ = app.emit("koepipe://record-shortcut", &shortcut_for_handler);
+                    }
+                },
+            );
+
+            if let Err(err) = register_result {
+                eprintln!("koepipe warning: failed to register shortcut `{shortcut}`: {err}");
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            default_config,
+            default_shortcut,
+            check_environment,
+            record_once
+        ])
+        .run(tauri::generate_context!())
+        .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))
+}
+
+#[cfg(feature = "gui")]
+fn load_hotkey_for_gui(config: &std::path::Path) -> Result<String> {
+    let text = std::fs::read_to_string(config)
+        .map_err(|source| koepipe::core::KoePipeError::io(config.to_path_buf(), source))?;
+    let config: Config = toml::from_str(&text)
+        .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))?;
+    Ok(config.hotkey.toggle)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_gui(_config: PathBuf) -> Result<()> {
+    Err(koepipe::core::KoePipeError::Unsupported(
+        "GUI support is not compiled; run `cargo run --features gui -- gui --config koepipe.toml`"
+            .to_string(),
+    ))
 }

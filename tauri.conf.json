@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "KoePipe",
+  "version": "0.1.0",
+  "identifier": "com.akriaueno.koepipe",
+  "build": {
+    "frontendDist": "gui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "KoePipe",
+        "width": 760,
+        "height": 560,
+        "minWidth": 620,
+        "minHeight": 460,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": "all",
+    "icon": []
+  }
+}

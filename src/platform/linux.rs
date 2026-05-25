@@ -328,9 +328,9 @@ pub struct LinuxNotifier;
 #[async_trait]
 impl Notifier for LinuxNotifier {
     async fn show_status(&self, status: AppStatus) -> Result<()> {
-        if command_exists("notify-send") {
-            let message = format!("{status:?}");
-            return run_notification("KoePipe", &message).await;
+        let message = format!("{status:?}");
+        if command_exists("notify-send") && run_notification("KoePipe", &message).await.is_ok() {
+            return Ok(());
         }
 
         eprintln!("koepipe status: {status:?}");
@@ -338,8 +338,12 @@ impl Notifier for LinuxNotifier {
     }
 
     async fn show_error(&self, error: &KoePipeError) -> Result<()> {
-        if command_exists("notify-send") {
-            return run_notification("KoePipe error", &error.to_string()).await;
+        if command_exists("notify-send")
+            && run_notification("KoePipe error", &error.to_string())
+                .await
+                .is_ok()
+        {
+            return Ok(());
         }
 
         eprintln!("koepipe error: {error}");

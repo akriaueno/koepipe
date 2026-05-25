@@ -158,7 +158,7 @@ fn default_language() -> String {
 }
 
 fn default_hotkey() -> String {
-    "Ctrl+Alt+Space".to_string()
+    "Ctrl+Shift+A".to_string()
 }
 
 fn default_true() -> bool {
@@ -212,7 +212,7 @@ mod tests {
             paste_after_transcribe = true
 
             [hotkey]
-            toggle = "Ctrl+Alt+Space"
+            toggle = "Ctrl+Shift+A"
 
             [provider]
             name = "openai-compatible"
