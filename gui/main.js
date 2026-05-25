@@ -72,6 +72,14 @@ function updateChecks(report) {
   }
 }
 
+function applyRecordResult(result) {
+  lastResult.textContent = result.status;
+  lastProvider.textContent = result.provider;
+  lastLength.textContent = `${result.char_count} chars`;
+  setStatus(result.status, result.status === "Inserted" ? "ok" : "error");
+  addLog(`${result.status}: ${result.char_count} chars from ${result.provider}`, "ok");
+}
+
 async function checkEnvironment() {
   setBusy(true);
   setStatus("Checking", "busy");
@@ -103,11 +111,7 @@ async function recordOnce() {
       configPath: configPath.value,
       seconds: Number(seconds.value),
     });
-    lastResult.textContent = result.status;
-    lastProvider.textContent = result.provider;
-    lastLength.textContent = `${result.char_count} chars`;
-    setStatus(result.status, result.status === "Inserted" ? "ok" : "error");
-    addLog(`${result.status}: ${result.char_count} chars from ${result.provider}`, "ok");
+    applyRecordResult(result);
   } catch (error) {
     addLog(String(error), "error");
     setStatus("Error", "error");
@@ -127,9 +131,19 @@ async function boot() {
     configPath.value = await invoke("default_config");
     configuredShortcut = await invoke("default_shortcut");
     shortcutText.textContent = configuredShortcut;
-    await listen("koepipe://record-shortcut", (event) => {
+    await listen("koepipe://record-started", (event) => {
+      setBusy(true);
+      setStatus("Recording", "busy");
       addLog(`Shortcut ${event.payload} pressed`);
-      recordOnce();
+    });
+    await listen("koepipe://record-finished", (event) => {
+      applyRecordResult(event.payload);
+      setBusy(false);
+    });
+    await listen("koepipe://record-error", (event) => {
+      addLog(String(event.payload), "error");
+      setStatus("Error", "error");
+      setBusy(false);
     });
   } catch (error) {
     addLog(String(error), "error");

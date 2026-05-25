@@ -11,7 +11,7 @@ use koepipe::{
     ui::AppShell,
 };
 #[cfg(feature = "gui")]
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 #[cfg(feature = "gui")]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -125,7 +125,7 @@ struct PermissionReport {
 }
 
 #[cfg(feature = "gui")]
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 struct RecordReport {
     status: String,
     provider: String,
@@ -176,6 +176,14 @@ async fn record_once(
     config_path: String,
     seconds: u64,
 ) -> std::result::Result<RecordReport, String> {
+    record_with_config(config_path, seconds).await
+}
+
+#[cfg(feature = "gui")]
+async fn record_with_config(
+    config_path: String,
+    seconds: u64,
+) -> std::result::Result<RecordReport, String> {
     let config = Config::load(config_path)
         .await
         .map_err(|err| err.to_string())?;
@@ -217,11 +225,26 @@ fn run_gui(config: PathBuf) -> Result<()> {
         })
         .setup(move |app| {
             let shortcut_for_handler = shortcut.clone();
+            let config_path_for_handler = app.state::<GuiState>().config_path.clone();
             let register_result = app.global_shortcut().on_shortcut(
                 shortcut.as_str(),
                 move |app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        let _ = app.emit("koepipe://record-shortcut", &shortcut_for_handler);
+                        eprintln!("koepipe shortcut pressed: {shortcut_for_handler}");
+                        let app = app.clone();
+                        let shortcut = shortcut_for_handler.clone();
+                        let config_path = config_path_for_handler.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = app.emit("koepipe://record-started", &shortcut);
+                            match record_with_config(config_path, 5).await {
+                                Ok(report) => {
+                                    let _ = app.emit("koepipe://record-finished", report);
+                                }
+                                Err(error) => {
+                                    let _ = app.emit("koepipe://record-error", error);
+                                }
+                            }
+                        });
                     }
                 },
             );
