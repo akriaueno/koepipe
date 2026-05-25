@@ -1,0 +1,42 @@
+[general]
+language = "ja"
+show_overlay = true
+copy_to_clipboard = true
+paste_after_transcribe = true
+
+[hotkey]
+toggle = "Ctrl+Alt+Space"
+
+[provider]
+name = "openai-compatible"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini-transcribe"
+api_key_env = "OPENAI_API_KEY"
+
+[paste]
+mode = "auto"
+fallback = "clipboard_only"
+
+[profiles.default]
+paste_mode = "standard"
+postprocess = "plain"
+
+[profiles.terminal]
+paste_mode = "terminal"
+postprocess = "plain"
+
+[profiles.codex]
+paste_mode = "terminal"
+postprocess = "prompt"
+
+[platform.linux]
+injector = "uinput"
+clipboard = "auto"
+
+[platform.macos]
+injector = "accessibility"
+clipboard = "native"
+
+[platform.windows]
+injector = "sendinput"
+clipboard = "native"
