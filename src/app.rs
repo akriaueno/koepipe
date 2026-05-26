@@ -152,7 +152,7 @@ impl VoiceSession for UnsupportedVoiceSession {
 }
 
 pub fn transcriber_from_config(config: &Config) -> Result<OpenAiCompatibleTranscriber> {
-    OpenAiCompatibleTranscriber::from_config(&config.provider)
+    OpenAiCompatibleTranscriber::from_config(config)
 }
 
 pub fn report_record_result(status: &AppStatus, transcript: &Transcript) -> String {

@@ -32,6 +32,11 @@ impl Config {
         self.provider.api_key = Some(api_key.into());
         self
     }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.general.language = language.into();
+        self
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

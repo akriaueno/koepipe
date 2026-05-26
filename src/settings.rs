@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::core::{KoePipeError, Result};
 
 const API_KEY_NAME: &str = "provider.api_key";
+const LANGUAGE_NAME: &str = "general.language";
 
 #[derive(Clone, Debug)]
 pub struct SettingsStore {
@@ -74,6 +75,21 @@ impl SettingsStore {
         Ok(())
     }
 
+    pub fn language(&self) -> Result<Option<String>> {
+        self.setting(LANGUAGE_NAME)
+    }
+
+    pub fn save_language(&self, language: &str) -> Result<()> {
+        let language = language.trim();
+        if language.is_empty() {
+            return Err(KoePipeError::Settings(
+                "language cannot be empty".to_string(),
+            ));
+        }
+
+        self.save_setting(LANGUAGE_NAME, language)
+    }
+
     fn initialize(&self) -> Result<()> {
         self.connection()?
             .execute_batch(
@@ -88,6 +104,27 @@ impl SettingsStore {
 
     fn connection(&self) -> Result<Connection> {
         Connection::open(&self.path).map_err(settings_error)
+    }
+
+    fn setting(&self, name: &str) -> Result<Option<String>> {
+        self.connection()?
+            .query_row("SELECT value FROM settings WHERE key = ?1", [name], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(settings_error)
+            .map(|value| value.filter(|value| !value.trim().is_empty()))
+    }
+
+    fn save_setting(&self, name: &str, value: &str) -> Result<()> {
+        self.connection()?
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![name, value, unix_timestamp()],
+            )
+            .map_err(settings_error)?;
+        Ok(())
     }
 }
 
@@ -134,6 +171,23 @@ mod tests {
         assert_eq!(
             reopened.api_key().expect("read api key"),
             Some("sk-test".to_string())
+        );
+    }
+
+    #[test]
+    fn persists_language_in_sqlite() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("settings.sqlite3");
+
+        let store = SettingsStore::open(&path).expect("open settings");
+        assert_eq!(store.language().expect("read missing language"), None);
+
+        store.save_language(" en ").expect("save language");
+
+        let reopened = SettingsStore::open(&path).expect("reopen settings");
+        assert_eq!(
+            reopened.language().expect("read language"),
+            Some("en".to_string())
         );
     }
 }

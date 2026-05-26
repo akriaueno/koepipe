@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
 use crate::core::{
-    AudioFile, KoePipeError, ProviderConfig, Result, StreamingTranscriber, Transcriber, Transcript,
+    AudioFile, Config, KoePipeError, Result, StreamingTranscriber, Transcriber, Transcript,
 };
 
 pub struct OpenAiCompatibleTranscriber {
@@ -15,18 +15,20 @@ pub struct OpenAiCompatibleTranscriber {
     base_url: String,
     model: String,
     api_key: String,
+    language: String,
 }
 
 impl OpenAiCompatibleTranscriber {
-    pub fn from_config(config: &ProviderConfig) -> Result<Self> {
-        if config.name != "openai-compatible" {
+    pub fn from_config(config: &Config) -> Result<Self> {
+        if config.provider.name != "openai-compatible" {
             return Err(KoePipeError::Config(format!(
                 "unsupported provider `{}`; expected `openai-compatible`",
-                config.name
+                config.provider.name
             )));
         }
 
         let api_key = config
+            .provider
             .api_key
             .as_ref()
             .map(|key| key.trim())
@@ -39,14 +41,24 @@ impl OpenAiCompatibleTranscriber {
 
         Ok(Self {
             client: reqwest::Client::new(),
-            base_url: config.base_url.trim_end_matches('/').to_string(),
-            model: config.model.clone(),
+            base_url: config.provider.base_url.trim_end_matches('/').to_string(),
+            model: config.provider.model.clone(),
             api_key: api_key.to_string(),
+            language: config.general.language.trim().to_string(),
         })
     }
 
     fn endpoint(&self) -> String {
         format!("{}/audio/transcriptions", self.base_url)
+    }
+
+    fn base_form(&self) -> Form {
+        let form = Form::new();
+        if self.language.is_empty() || self.language == "auto" {
+            form
+        } else {
+            form.text("language", self.language.clone())
+        }
     }
 }
 
@@ -54,7 +66,8 @@ impl OpenAiCompatibleTranscriber {
 impl Transcriber for OpenAiCompatibleTranscriber {
     async fn transcribe(&self, audio: &AudioFile) -> Result<Transcript> {
         let part = audio_part(audio).await?;
-        let form = Form::new()
+        let form = self
+            .base_form()
             .text("model", self.model.clone())
             .text("response_format", "json")
             .part("file", part);
@@ -98,7 +111,8 @@ impl StreamingTranscriber for OpenAiCompatibleTranscriber {
         on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<Transcript> {
         let part = audio_part(audio).await?;
-        let form = Form::new()
+        let form = self
+            .base_form()
             .text("model", self.model.clone())
             .text("response_format", "json")
             .text("stream", "true")
@@ -245,11 +259,11 @@ fn extension(path: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::ProviderConfig;
+    use crate::core::Config;
 
     #[test]
     fn requires_api_key_from_config() {
-        let config = ProviderConfig::default();
+        let config = Config::default();
         let Err(err) = OpenAiCompatibleTranscriber::from_config(&config) else {
             panic!("missing api key should fail");
         };
@@ -258,10 +272,7 @@ mod tests {
 
     #[test]
     fn accepts_api_key_from_config() {
-        let config = ProviderConfig {
-            api_key: Some("sk-test".to_string()),
-            ..ProviderConfig::default()
-        };
+        let config = Config::default().with_provider_api_key("sk-test");
         OpenAiCompatibleTranscriber::from_config(&config).expect("api key from settings");
     }
 

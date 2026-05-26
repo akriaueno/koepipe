@@ -8,6 +8,7 @@ const clearLogButton = document.querySelector("#clear-log");
 const apiKeyInput = document.querySelector("#api-key-input");
 const apiKeyStatus = document.querySelector("#api-key-status");
 const saveApiKeyButton = document.querySelector("#save-api-key");
+const languageSelect = document.querySelector("#language-select");
 const providerModel = document.querySelector("#provider-model");
 const settingsDatabase = document.querySelector("#settings-database");
 const shortcutText = document.querySelector("#shortcut-text");
@@ -49,7 +50,8 @@ function addLog(message, tone = "") {
 function refreshControls() {
   checkButton.disabled = pending || recording || transcribing;
   apiKeyInput.disabled = pending || recording || transcribing;
-  saveApiKeyButton.disabled = pending || recording || transcribing || apiKeyInput.value.trim().length === 0;
+  languageSelect.disabled = pending || recording || transcribing;
+  saveApiKeyButton.disabled = pending || recording || transcribing;
   recordButton.disabled = transcribing || (pending && !recording);
   recordButton.classList.toggle("recording", recording);
   recordButton.classList.toggle("transcribing", transcribing);
@@ -86,6 +88,7 @@ function updateProviderSettings(report) {
   apiKeyStatus.textContent = report.has_api_key ? "Saved" : "Missing";
   apiKeyStatus.classList.toggle("saved", report.has_api_key);
   apiKeyStatus.classList.toggle("missing", !report.has_api_key);
+  languageSelect.value = report.language || "ja";
   providerModel.textContent = report.model;
   settingsDatabase.textContent = report.database_path;
 }
@@ -180,12 +183,14 @@ async function stopHold(source) {
 
 checkButton.addEventListener("click", checkEnvironment);
 apiKeyInput.addEventListener("input", refreshControls);
+languageSelect.addEventListener("change", refreshControls);
 saveApiKeyButton.addEventListener("click", async () => {
   setPending(true);
   setStatus("Saving", "busy");
   try {
     const report = await invoke("save_provider_settings", {
       apiKey: apiKeyInput.value,
+      language: languageSelect.value,
     });
     apiKeyInput.value = "";
     updateProviderSettings(report);

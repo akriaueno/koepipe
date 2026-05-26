@@ -72,13 +72,13 @@ async fn main() -> Result<()> {
             run_gui()?;
         }
         Command::Record { config, seconds } => {
-            let config = load_config_with_saved_api_key(config).await?;
+            let config = load_config_with_saved_settings(config).await?;
             let mut session = Runtime::default().session(&config).await?;
             let transcript = session.record_for(Duration::from_secs(seconds)).await?;
             println!("{}", report_record_result(session.status(), &transcript));
         }
         Command::TranscribeFile { audio, config } => {
-            let config = load_config_with_saved_api_key(config).await?;
+            let config = load_config_with_saved_settings(config).await?;
             let transcriber = transcriber_from_config(&config)?;
             let transcript = transcriber.transcribe(&AudioFile::wav(audio)).await?;
             println!("{}", transcript.text);
@@ -88,15 +88,23 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn load_config_with_saved_api_key(config: PathBuf) -> Result<Config> {
+async fn load_config_with_saved_settings(config: PathBuf) -> Result<Config> {
     let config = Config::load(config).await?;
     let settings = SettingsStore::open_default()?;
-    Ok(config.with_provider_api_key(require_saved_api_key(&settings)?))
+    config_with_saved_settings(config, &settings)
 }
 
 #[cfg(feature = "gui")]
-fn gui_config_with_saved_api_key(settings: &SettingsStore) -> Result<Config> {
-    Ok(Config::default().with_provider_api_key(require_saved_api_key(settings)?))
+fn gui_config_with_saved_settings(settings: &SettingsStore) -> Result<Config> {
+    config_with_saved_settings(Config::default(), settings)
+}
+
+fn config_with_saved_settings(config: Config, settings: &SettingsStore) -> Result<Config> {
+    let mut config = config.with_provider_api_key(require_saved_api_key(settings)?);
+    if let Some(language) = settings.language()? {
+        config = config.with_language(language);
+    }
+    Ok(config)
 }
 
 fn require_saved_api_key(settings: &SettingsStore) -> Result<String> {
@@ -124,6 +132,7 @@ struct PermissionReport {
 struct ProviderSettingsReport {
     base_url: String,
     model: String,
+    language: String,
     has_api_key: bool,
     database_path: String,
 }
@@ -180,9 +189,15 @@ async fn provider_settings(
     state: State<'_, GuiState>,
 ) -> std::result::Result<ProviderSettingsReport, String> {
     let config = Config::default();
+    let language = state
+        .settings
+        .language()
+        .map_err(|err| err.to_string())?
+        .unwrap_or(config.general.language);
     Ok(ProviderSettingsReport {
         base_url: config.provider.base_url,
         model: config.provider.model,
+        language,
         has_api_key: state
             .settings
             .has_api_key()
@@ -196,10 +211,17 @@ async fn provider_settings(
 async fn save_provider_settings(
     state: State<'_, GuiState>,
     api_key: String,
+    language: String,
 ) -> std::result::Result<ProviderSettingsReport, String> {
+    if !api_key.trim().is_empty() {
+        state
+            .settings
+            .save_api_key(&api_key)
+            .map_err(|err| err.to_string())?;
+    }
     state
         .settings
-        .save_api_key(&api_key)
+        .save_language(&language)
         .map_err(|err| err.to_string())?;
     provider_settings(state).await
 }
@@ -255,7 +277,7 @@ async fn begin_recording(state: &GuiState) -> std::result::Result<(), String> {
         return Ok(());
     }
 
-    let config = gui_config_with_saved_api_key(&state.settings).map_err(|err| err.to_string())?;
+    let config = gui_config_with_saved_settings(&state.settings).map_err(|err| err.to_string())?;
     let mut session = state
         .runtime
         .session(&config)

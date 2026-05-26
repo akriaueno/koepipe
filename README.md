@@ -9,8 +9,9 @@ Early prototype. The Linux path is the active target.
 
 ## Setup
 
-For the GUI, save your OpenAI API key in the Settings panel. KoePipe stores it
-in an embedded SQLite database under your user data directory.
+For the GUI, save your OpenAI API key and transcription language in the
+Settings panel. KoePipe stores them in an embedded SQLite database under your
+user data directory.
 
 Install Linux runtime tools as needed.
 

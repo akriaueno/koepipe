@@ -456,7 +456,7 @@ impl DesktopRuntime for NativeDesktopRuntime {
     }
 
     async fn session(&self, config: &crate::core::Config) -> Result<Self::Session> {
-        let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)?;
+        let transcriber = OpenAiCompatibleTranscriber::from_config(config)?;
         let clipboard = LinuxClipboard::auto()?;
         Ok(VoiceInputSession::new(AppShell::new(
             LinuxAudioRecorder::new(),
