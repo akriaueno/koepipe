@@ -2,13 +2,8 @@ use std::{path::PathBuf, time::Duration};
 
 use clap::{Parser, Subcommand};
 use koepipe::{
-    core::{AppStatus, AudioFile, Config, PermissionChecker, Result, Transcriber},
-    platform::linux::{
-        LinuxAudioRecorder, LinuxClipboard, LinuxNotifier, LinuxPasteInjector,
-        LinuxPermissionChecker,
-    },
-    provider::OpenAiCompatibleTranscriber,
-    ui::AppShell,
+    app::{DesktopRuntime, NativeDesktopRuntime, report_record_result, transcriber_from_config},
+    core::{AudioFile, Config, Result, Transcriber},
 };
 #[cfg(feature = "gui")]
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -16,6 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 #[cfg(feature = "gui")]
 use tokio::sync::Mutex;
+
+type Runtime = NativeDesktopRuntime;
 
 #[derive(Debug, Parser)]
 #[command(name = "koepipe")]
@@ -55,7 +52,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Check { config } => {
             let _ = Config::load(config).await?;
-            let status = LinuxPermissionChecker.check().await?;
+            let status = Runtime::default().permissions().await?;
             println!("microphone: {}", status.microphone);
             println!("clipboard: {}", status.clipboard);
             println!("paste_injection: {}", status.paste_injection);
@@ -69,44 +66,13 @@ async fn main() -> Result<()> {
         }
         Command::Record { config, seconds } => {
             let config = Config::load(config).await?;
-            let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)?;
-            let clipboard = LinuxClipboard::auto()?;
-            let mut shell = AppShell::new(
-                LinuxAudioRecorder::new(),
-                transcriber,
-                clipboard,
-                LinuxPasteInjector,
-                LinuxNotifier,
-                &config,
-            );
-            let transcript = shell.record_for(Duration::from_secs(seconds)).await?;
-            match shell.status() {
-                AppStatus::Inserted => {
-                    println!(
-                        "inserted transcript from {} ({} chars)",
-                        transcript.provider,
-                        transcript.text.chars().count()
-                    );
-                }
-                AppStatus::ClipboardOnly => {
-                    println!(
-                        "copied transcript from {} to clipboard; paste injection failed ({} chars)",
-                        transcript.provider,
-                        transcript.text.chars().count()
-                    );
-                }
-                status => {
-                    println!(
-                        "finished with status {status:?} from {} ({} chars)",
-                        transcript.provider,
-                        transcript.text.chars().count()
-                    );
-                }
-            }
+            let mut session = Runtime::default().session(&config).await?;
+            let transcript = session.record_for(Duration::from_secs(seconds)).await?;
+            println!("{}", report_record_result(session.status(), &transcript));
         }
         Command::TranscribeFile { audio, config } => {
             let config = Config::load(config).await?;
-            let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)?;
+            let transcriber = transcriber_from_config(&config)?;
             let transcript = transcriber.transcribe(&AudioFile::wav(audio)).await?;
             println!("{}", transcript.text);
         }
@@ -138,7 +104,8 @@ struct RecordReport {
 struct GuiState {
     config_path: String,
     shortcut: String,
-    recording: Mutex<Option<GuiShell>>,
+    runtime: Runtime,
+    recording: Mutex<Option<ManagedSession>>,
 }
 
 #[cfg(feature = "gui")]
@@ -163,13 +130,7 @@ where
 }
 
 #[cfg(feature = "gui")]
-type GuiShell = AppShell<
-    LinuxAudioRecorder,
-    OpenAiCompatibleTranscriber,
-    LinuxClipboard,
-    LinuxPasteInjector,
-    LinuxNotifier,
->;
+type ManagedSession = <Runtime as DesktopRuntime>::Session;
 
 #[cfg(feature = "gui")]
 #[tauri::command]
@@ -189,8 +150,8 @@ async fn check_environment(config_path: String) -> std::result::Result<Permissio
     Config::load(config_path)
         .await
         .map_err(|err| err.to_string())?;
-    let status = LinuxPermissionChecker
-        .check()
+    let status = Runtime::default()
+        .permissions()
         .await
         .map_err(|err| err.to_string())?;
     Ok(PermissionReport {
@@ -228,12 +189,19 @@ async fn begin_recording(state: &GuiState, config_path: String) -> std::result::
         return Ok(());
     }
 
-    let mut shell = build_gui_shell(config_path).await?;
-    shell
+    let config = Config::load(config_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut session = state
+        .runtime
+        .session(&config)
+        .await
+        .map_err(|err| err.to_string())?;
+    session
         .start_recording()
         .await
         .map_err(|err| err.to_string())?;
-    *recording = Some(shell);
+    *recording = Some(session);
     Ok(())
 }
 
@@ -242,7 +210,7 @@ async fn finish_recording(
     app: &AppHandle,
     state: &GuiState,
 ) -> std::result::Result<RecordReport, String> {
-    let mut shell = {
+    let mut session = {
         let mut recording = state.recording.lock().await;
         recording
             .take()
@@ -253,34 +221,16 @@ async fn finish_recording(
     let mut on_delta = move |delta: &str| {
         emit_gui(&app, GUI_RECORD_DELTA, delta);
     };
-    let transcript = shell
+    let transcript = session
         .stop_and_insert_streaming(&mut on_delta)
         .await
         .map_err(|err| err.to_string())?;
 
     Ok(RecordReport {
-        status: format!("{:?}", shell.status()),
+        status: format!("{:?}", session.status()),
         provider: transcript.provider,
         char_count: transcript.text.chars().count(),
     })
-}
-
-#[cfg(feature = "gui")]
-async fn build_gui_shell(config_path: String) -> std::result::Result<GuiShell, String> {
-    let config = Config::load(config_path)
-        .await
-        .map_err(|err| err.to_string())?;
-    let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)
-        .map_err(|err| err.to_string())?;
-    let clipboard = LinuxClipboard::auto().map_err(|err| err.to_string())?;
-    Ok(AppShell::new(
-        LinuxAudioRecorder::new(),
-        transcriber,
-        clipboard,
-        LinuxPasteInjector,
-        LinuxNotifier,
-        &config,
-    ))
 }
 
 #[cfg(feature = "gui")]
@@ -295,6 +245,7 @@ fn run_gui(config: PathBuf) -> Result<()> {
         .manage(GuiState {
             config_path,
             shortcut: shortcut.clone(),
+            runtime: Runtime::default(),
             recording: Mutex::new(None),
         })
         .setup(move |app| {

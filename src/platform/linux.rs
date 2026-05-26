@@ -11,11 +11,14 @@ use tokio::{
     process::{Child, Command},
 };
 
+use crate::app::{DesktopRuntime, NativeDesktopRuntime, VoiceInputSession};
 use crate::core::{ActiveApp, ActiveAppDetector, AutostartManager};
 use crate::core::{
     AppStatus, AudioFile, AudioRecorder, Clipboard, Hotkey, HotkeyEvent, HotkeyManager,
     KoePipeError, Notifier, PasteMode, PermissionChecker, PermissionStatus, Result, TextInjector,
 };
+use crate::provider::OpenAiCompatibleTranscriber;
+use crate::ui::AppShell;
 
 pub struct LinuxAudioRecorder {
     child: Option<Child>,
@@ -435,6 +438,34 @@ impl ActiveAppDetector for LinuxActiveAppDetector {
         }
 
         Ok(None)
+    }
+}
+
+#[async_trait]
+impl DesktopRuntime for NativeDesktopRuntime {
+    type Session = VoiceInputSession<
+        LinuxAudioRecorder,
+        OpenAiCompatibleTranscriber,
+        LinuxClipboard,
+        LinuxPasteInjector,
+        LinuxNotifier,
+    >;
+
+    async fn permissions(&self) -> Result<PermissionStatus> {
+        LinuxPermissionChecker.check().await
+    }
+
+    async fn session(&self, config: &crate::core::Config) -> Result<Self::Session> {
+        let transcriber = OpenAiCompatibleTranscriber::from_config(&config.provider)?;
+        let clipboard = LinuxClipboard::auto()?;
+        Ok(VoiceInputSession::new(AppShell::new(
+            LinuxAudioRecorder::new(),
+            transcriber,
+            clipboard,
+            LinuxPasteInjector,
+            LinuxNotifier,
+            config,
+        )))
     }
 }
 
