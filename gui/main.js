@@ -1,11 +1,15 @@
 const invoke = window.__TAURI__.core.invoke;
 const listen = window.__TAURI__.event.listen;
 
-const configPath = document.querySelector("#config-path");
 const checkButton = document.querySelector("#check-button");
 const recordButton = document.querySelector("#record-button");
 const recordButtonText = document.querySelector("#record-button-text");
 const clearLogButton = document.querySelector("#clear-log");
+const apiKeyInput = document.querySelector("#api-key-input");
+const apiKeyStatus = document.querySelector("#api-key-status");
+const saveApiKeyButton = document.querySelector("#save-api-key");
+const providerModel = document.querySelector("#provider-model");
+const settingsDatabase = document.querySelector("#settings-database");
 const shortcutText = document.querySelector("#shortcut-text");
 const shortcutStrip = document.querySelector("#shortcut-strip");
 const log = document.querySelector("#log");
@@ -44,7 +48,8 @@ function addLog(message, tone = "") {
 
 function refreshControls() {
   checkButton.disabled = pending || recording || transcribing;
-  configPath.disabled = pending || recording || transcribing;
+  apiKeyInput.disabled = pending || recording || transcribing;
+  saveApiKeyButton.disabled = pending || recording || transcribing || apiKeyInput.value.trim().length === 0;
   recordButton.disabled = transcribing || (pending && !recording);
   recordButton.classList.toggle("recording", recording);
   recordButton.classList.toggle("transcribing", transcribing);
@@ -77,8 +82,16 @@ function setShortcutActive(isActive) {
   refreshControls();
 }
 
+function updateProviderSettings(report) {
+  apiKeyStatus.textContent = report.has_api_key ? "Saved" : "Missing";
+  apiKeyStatus.classList.toggle("saved", report.has_api_key);
+  apiKeyStatus.classList.toggle("missing", !report.has_api_key);
+  providerModel.textContent = report.model;
+  settingsDatabase.textContent = report.database_path;
+}
+
 function updateChecks(report) {
-  for (const key of ["microphone", "clipboard", "paste_injection", "hotkey"]) {
+  for (const key of ["microphone", "clipboard", "paste_injection", "hotkey", "provider_api_key"]) {
     const row = document.querySelector(`[data-key="${key}"]`);
     const ok = Boolean(report[key]);
     row.classList.toggle("good", ok);
@@ -109,9 +122,7 @@ async function checkEnvironment() {
   setPending(true);
   setStatus("Checking", "busy");
   try {
-    const report = await invoke("check_environment", {
-      configPath: configPath.value,
-    });
+    const report = await invoke("check_environment");
     updateChecks(report);
     setStatus(report.ready ? "Ready" : "Needs Setup", report.ready ? "ok" : "error");
   } catch (error) {
@@ -134,9 +145,7 @@ async function startHold(source) {
   liveTranscript.textContent = "-";
   addLog(`${source} recording started`);
   try {
-    await invoke("start_recording", {
-      configPath: configPath.value,
-    });
+    await invoke("start_recording");
     setRecording(true);
   } catch (error) {
     addLog(String(error), "error");
@@ -170,6 +179,25 @@ async function stopHold(source) {
 }
 
 checkButton.addEventListener("click", checkEnvironment);
+apiKeyInput.addEventListener("input", refreshControls);
+saveApiKeyButton.addEventListener("click", async () => {
+  setPending(true);
+  setStatus("Saving", "busy");
+  try {
+    const report = await invoke("save_provider_settings", {
+      apiKey: apiKeyInput.value,
+    });
+    apiKeyInput.value = "";
+    updateProviderSettings(report);
+    addLog("Settings saved", "ok");
+    await checkEnvironment();
+  } catch (error) {
+    addLog(String(error), "error");
+    setStatus("Error", "error");
+  } finally {
+    setPending(false);
+  }
+});
 recordButton.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   recordButton.setPointerCapture(event.pointerId);
@@ -201,8 +229,8 @@ clearLogButton.addEventListener("click", () => {
 
 async function boot() {
   try {
-    configPath.value = await invoke("default_config");
     shortcutText.textContent = await invoke("default_shortcut");
+    updateProviderSettings(await invoke("provider_settings"));
     await listen("koepipe-record-started", (event) => {
       liveText = "";
       liveTranscript.textContent = "-";
@@ -241,6 +269,7 @@ async function boot() {
   } catch (error) {
     addLog(String(error), "error");
   }
+  refreshControls();
   await checkEnvironment();
 }
 

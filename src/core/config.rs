@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::core::{KoePipeError, PasteFallback, PasteMode, Result};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -26,6 +26,11 @@ impl Config {
             .await
             .map_err(|source| KoePipeError::io(path, source))?;
         toml::from_str(&text).map_err(|err| KoePipeError::Config(err.to_string()))
+    }
+
+    pub fn with_provider_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.provider.api_key = Some(api_key.into());
+        self
     }
 }
 
@@ -71,7 +76,19 @@ pub struct ProviderConfig {
     pub name: String,
     pub base_url: String,
     pub model: String,
-    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            name: "openai-compatible".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4o-mini-transcribe".to_string(),
+            api_key: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -218,7 +235,6 @@ mod tests {
             name = "openai-compatible"
             base_url = "https://api.openai.com/v1"
             model = "gpt-4o-mini-transcribe"
-            api_key_env = "OPENAI_API_KEY"
 
             [paste]
             mode = "auto"

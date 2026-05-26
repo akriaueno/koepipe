@@ -9,10 +9,8 @@ Early prototype. The Linux path is the active target.
 
 ## Setup
 
-```sh
-cp koepipe.example.toml koepipe.toml
-export OPENAI_API_KEY=...
-```
+For the GUI, save your OpenAI API key in the Settings panel. KoePipe stores it
+in an embedded SQLite database under your user data directory.
 
 Install Linux runtime tools as needed.
 
@@ -36,6 +34,13 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
 
 ## CLI
 
+CLI commands still read provider defaults from a TOML file and use the same
+SQLite API key saved by the GUI:
+
+```sh
+cp koepipe.example.toml koepipe.toml
+```
+
 ```sh
 cargo run -- check --config koepipe.toml
 cargo run -- record --config koepipe.toml --seconds 5
@@ -53,7 +58,7 @@ cargo build --release --features gui
 Run:
 
 ```sh
-./target/release/koepipe gui --config koepipe.toml
+./target/release/koepipe gui
 ```
 
 Hold the **Record** button to record. Release it to transcribe and paste.
@@ -71,12 +76,12 @@ should use a normal distro package or install the runtime libraries above.
 
 ## Configuration
 
-Edit `koepipe.toml`. The default provider is:
+The GUI uses built-in defaults plus the SQLite settings database. For CLI
+usage, edit `koepipe.toml`. The default provider is:
 
 ```toml
 [provider]
 name = "openai-compatible"
 base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini-transcribe"
-api_key_env = "OPENAI_API_KEY"
 ```

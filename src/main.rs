@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use koepipe::{
     app::{DesktopRuntime, NativeDesktopRuntime, report_record_result, transcriber_from_config},
     core::{AudioFile, Config, Result, Transcriber},
+    settings::SettingsStore,
 };
 #[cfg(feature = "gui")]
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -29,8 +30,8 @@ enum Command {
         config: PathBuf,
     },
     Gui {
-        #[arg(long, default_value = "koepipe.toml")]
-        config: PathBuf,
+        #[arg(long, hide = true)]
+        config: Option<PathBuf>,
     },
     Record {
         #[arg(long, default_value = "koepipe.toml")]
@@ -53,25 +54,31 @@ async fn main() -> Result<()> {
         Command::Check { config } => {
             let _ = Config::load(config).await?;
             let status = Runtime::default().permissions().await?;
+            let settings = SettingsStore::open_default()?;
+            let has_api_key = settings.has_api_key()?;
             println!("microphone: {}", status.microphone);
             println!("clipboard: {}", status.clipboard);
             println!("paste_injection: {}", status.paste_injection);
             println!("hotkey: {}", status.hotkey);
+            println!("provider_api_key: {has_api_key}");
             for missing in status.missing {
                 println!("missing: {missing}");
             }
+            if !has_api_key {
+                println!("missing: OpenAI API key in Settings");
+            }
         }
-        Command::Gui { config } => {
-            run_gui(config)?;
+        Command::Gui { config: _ } => {
+            run_gui()?;
         }
         Command::Record { config, seconds } => {
-            let config = Config::load(config).await?;
+            let config = load_config_with_saved_api_key(config).await?;
             let mut session = Runtime::default().session(&config).await?;
             let transcript = session.record_for(Duration::from_secs(seconds)).await?;
             println!("{}", report_record_result(session.status(), &transcript));
         }
         Command::TranscribeFile { audio, config } => {
-            let config = Config::load(config).await?;
+            let config = load_config_with_saved_api_key(config).await?;
             let transcriber = transcriber_from_config(&config)?;
             let transcript = transcriber.transcribe(&AudioFile::wav(audio)).await?;
             println!("{}", transcript.text);
@@ -81,6 +88,25 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+async fn load_config_with_saved_api_key(config: PathBuf) -> Result<Config> {
+    let config = Config::load(config).await?;
+    let settings = SettingsStore::open_default()?;
+    Ok(config.with_provider_api_key(require_saved_api_key(&settings)?))
+}
+
+#[cfg(feature = "gui")]
+fn gui_config_with_saved_api_key(settings: &SettingsStore) -> Result<Config> {
+    Ok(Config::default().with_provider_api_key(require_saved_api_key(settings)?))
+}
+
+fn require_saved_api_key(settings: &SettingsStore) -> Result<String> {
+    settings.api_key()?.ok_or_else(|| {
+        koepipe::core::KoePipeError::Config(
+            "OpenAI API key is not configured; save it in Settings".to_string(),
+        )
+    })
+}
+
 #[cfg(feature = "gui")]
 #[derive(Debug, serde::Serialize)]
 struct PermissionReport {
@@ -88,8 +114,18 @@ struct PermissionReport {
     clipboard: bool,
     paste_injection: bool,
     hotkey: bool,
+    provider_api_key: bool,
     ready: bool,
     missing: Vec<String>,
+}
+
+#[cfg(feature = "gui")]
+#[derive(Debug, serde::Serialize)]
+struct ProviderSettingsReport {
+    base_url: String,
+    model: String,
+    has_api_key: bool,
+    database_path: String,
 }
 
 #[cfg(feature = "gui")]
@@ -102,9 +138,9 @@ struct RecordReport {
 
 #[cfg(feature = "gui")]
 struct GuiState {
-    config_path: String,
     shortcut: String,
     runtime: Runtime,
+    settings: SettingsStore,
     recording: Mutex<Option<ManagedSession>>,
 }
 
@@ -134,43 +170,73 @@ type ManagedSession = <Runtime as DesktopRuntime>::Session;
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-fn default_config(state: State<'_, GuiState>) -> String {
-    state.config_path.clone()
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
 fn default_shortcut(state: State<'_, GuiState>) -> String {
     state.shortcut.clone()
 }
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-async fn check_environment(config_path: String) -> std::result::Result<PermissionReport, String> {
-    Config::load(config_path)
-        .await
-        .map_err(|err| err.to_string())?;
-    let status = Runtime::default()
-        .permissions()
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(PermissionReport {
-        microphone: status.microphone,
-        clipboard: status.clipboard,
-        paste_injection: status.paste_injection,
-        hotkey: status.hotkey,
-        ready: status.is_ready(),
-        missing: status.missing,
+async fn provider_settings(
+    state: State<'_, GuiState>,
+) -> std::result::Result<ProviderSettingsReport, String> {
+    let config = Config::default();
+    Ok(ProviderSettingsReport {
+        base_url: config.provider.base_url,
+        model: config.provider.model,
+        has_api_key: state
+            .settings
+            .has_api_key()
+            .map_err(|err| err.to_string())?,
+        database_path: state.settings.path().display().to_string(),
     })
 }
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-async fn start_recording(
+async fn save_provider_settings(
     state: State<'_, GuiState>,
-    config_path: String,
-) -> std::result::Result<(), String> {
-    begin_recording(&state, config_path).await
+    api_key: String,
+) -> std::result::Result<ProviderSettingsReport, String> {
+    state
+        .settings
+        .save_api_key(&api_key)
+        .map_err(|err| err.to_string())?;
+    provider_settings(state).await
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn check_environment(
+    state: State<'_, GuiState>,
+) -> std::result::Result<PermissionReport, String> {
+    let status = Runtime::default()
+        .permissions()
+        .await
+        .map_err(|err| err.to_string())?;
+    let provider_api_key = state
+        .settings
+        .has_api_key()
+        .map_err(|err| err.to_string())?;
+    let ready = status.is_ready() && provider_api_key;
+    let mut missing = status.missing;
+    if !provider_api_key {
+        missing.push("OpenAI API key in Settings".to_string());
+    }
+    Ok(PermissionReport {
+        microphone: status.microphone,
+        clipboard: status.clipboard,
+        paste_injection: status.paste_injection,
+        hotkey: status.hotkey,
+        provider_api_key,
+        ready,
+        missing,
+    })
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn start_recording(state: State<'_, GuiState>) -> std::result::Result<(), String> {
+    begin_recording(&state).await
 }
 
 #[cfg(feature = "gui")]
@@ -183,15 +249,13 @@ async fn stop_recording(
 }
 
 #[cfg(feature = "gui")]
-async fn begin_recording(state: &GuiState, config_path: String) -> std::result::Result<(), String> {
+async fn begin_recording(state: &GuiState) -> std::result::Result<(), String> {
     let mut recording = state.recording.lock().await;
     if recording.is_some() {
         return Ok(());
     }
 
-    let config = Config::load(config_path)
-        .await
-        .map_err(|err| err.to_string())?;
+    let config = gui_config_with_saved_api_key(&state.settings).map_err(|err| err.to_string())?;
     let mut session = state
         .runtime
         .session(&config)
@@ -234,36 +298,31 @@ async fn finish_recording(
 }
 
 #[cfg(feature = "gui")]
-fn run_gui(config: PathBuf) -> Result<()> {
-    let config_path = config.to_string_lossy().to_string();
-    let shortcut = load_hotkey_for_gui(&config).unwrap_or_else(|err| {
-        eprintln!("koepipe warning: {err}");
-        "Ctrl+Shift+A".to_string()
-    });
+fn run_gui() -> Result<()> {
+    let settings = SettingsStore::open_default()?;
+    let shortcut = Config::default().hotkey.toggle;
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(GuiState {
-            config_path,
             shortcut: shortcut.clone(),
             runtime: Runtime::default(),
+            settings,
             recording: Mutex::new(None),
         })
         .setup(move |app| {
             let shortcut_for_handler = shortcut.clone();
-            let config_path_for_handler = app.state::<GuiState>().config_path.clone();
             let register_result = app.global_shortcut().on_shortcut(
                 shortcut.as_str(),
                 move |app, _shortcut, event| {
                     let app = app.clone();
                     let shortcut = shortcut_for_handler.clone();
-                    let config_path = config_path_for_handler.clone();
                     match event.state {
                         ShortcutState::Pressed => {
                             eprintln!("koepipe shortcut pressed: {shortcut}");
                             tauri::async_runtime::spawn(async move {
                                 emit_gui(&app, GUI_RECORD_STARTED, &shortcut);
                                 let state = app.state::<GuiState>();
-                                match begin_recording(&state, config_path).await {
+                                match begin_recording(&state).await {
                                     Ok(()) => {}
                                     Err(error) => {
                                         emit_gui(&app, GUI_RECORD_ERROR, error);
@@ -297,8 +356,9 @@ fn run_gui(config: PathBuf) -> Result<()> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            default_config,
             default_shortcut,
+            provider_settings,
+            save_provider_settings,
             check_environment,
             start_recording,
             stop_recording
@@ -307,19 +367,9 @@ fn run_gui(config: PathBuf) -> Result<()> {
         .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))
 }
 
-#[cfg(feature = "gui")]
-fn load_hotkey_for_gui(config: &std::path::Path) -> Result<String> {
-    let text = std::fs::read_to_string(config)
-        .map_err(|source| koepipe::core::KoePipeError::io(config.to_path_buf(), source))?;
-    let config: Config = toml::from_str(&text)
-        .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))?;
-    Ok(config.hotkey.toggle)
-}
-
 #[cfg(not(feature = "gui"))]
-fn run_gui(_config: PathBuf) -> Result<()> {
+fn run_gui() -> Result<()> {
     Err(koepipe::core::KoePipeError::Unsupported(
-        "GUI support is not compiled; run `cargo run --features gui -- gui --config koepipe.toml`"
-            .to_string(),
+        "GUI support is not compiled; run `cargo run --features gui -- gui`".to_string(),
     ))
 }

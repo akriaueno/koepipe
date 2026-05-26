@@ -1,4 +1,4 @@
-use std::{env, path::Path};
+use std::path::Path;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -14,7 +14,7 @@ pub struct OpenAiCompatibleTranscriber {
     client: reqwest::Client,
     base_url: String,
     model: String,
-    api_key_env: String,
+    api_key: String,
 }
 
 impl OpenAiCompatibleTranscriber {
@@ -26,11 +26,22 @@ impl OpenAiCompatibleTranscriber {
             )));
         }
 
+        let api_key = config
+            .api_key
+            .as_ref()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| {
+                KoePipeError::Config(
+                    "OpenAI API key is not configured; save it in Settings".to_string(),
+                )
+            })?;
+
         Ok(Self {
             client: reqwest::Client::new(),
             base_url: config.base_url.trim_end_matches('/').to_string(),
             model: config.model.clone(),
-            api_key_env: config.api_key_env.clone(),
+            api_key: api_key.to_string(),
         })
     }
 
@@ -42,13 +53,6 @@ impl OpenAiCompatibleTranscriber {
 #[async_trait]
 impl Transcriber for OpenAiCompatibleTranscriber {
     async fn transcribe(&self, audio: &AudioFile) -> Result<Transcript> {
-        let api_key = env::var(&self.api_key_env).map_err(|_| {
-            KoePipeError::Config(format!(
-                "environment variable `{}` is not set",
-                self.api_key_env
-            ))
-        })?;
-
         let part = audio_part(audio).await?;
         let form = Form::new()
             .text("model", self.model.clone())
@@ -58,7 +62,7 @@ impl Transcriber for OpenAiCompatibleTranscriber {
         let response = self
             .client
             .post(self.endpoint())
-            .bearer_auth(api_key)
+            .bearer_auth(&self.api_key)
             .multipart(form)
             .send()
             .await
@@ -93,13 +97,6 @@ impl StreamingTranscriber for OpenAiCompatibleTranscriber {
         audio: &AudioFile,
         on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<Transcript> {
-        let api_key = env::var(&self.api_key_env).map_err(|_| {
-            KoePipeError::Config(format!(
-                "environment variable `{}` is not set",
-                self.api_key_env
-            ))
-        })?;
-
         let part = audio_part(audio).await?;
         let form = Form::new()
             .text("model", self.model.clone())
@@ -110,7 +107,7 @@ impl StreamingTranscriber for OpenAiCompatibleTranscriber {
         let response = self
             .client
             .post(self.endpoint())
-            .bearer_auth(api_key)
+            .bearer_auth(&self.api_key)
             .multipart(form)
             .send()
             .await
@@ -248,6 +245,25 @@ fn extension(path: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ProviderConfig;
+
+    #[test]
+    fn requires_api_key_from_config() {
+        let config = ProviderConfig::default();
+        let Err(err) = OpenAiCompatibleTranscriber::from_config(&config) else {
+            panic!("missing api key should fail");
+        };
+        assert!(err.to_string().contains("save it in Settings"));
+    }
+
+    #[test]
+    fn accepts_api_key_from_config() {
+        let config = ProviderConfig {
+            api_key: Some("sk-test".to_string()),
+            ..ProviderConfig::default()
+        };
+        OpenAiCompatibleTranscriber::from_config(&config).expect("api key from settings");
+    }
 
     #[test]
     fn parses_transcription_stream_delta_and_done_events() {
