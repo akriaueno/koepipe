@@ -25,11 +25,13 @@ wl-copy wl-paste  # Wayland
 xclip xdotool     # X11
 ```
 
-For the GUI, install GTK/WebKitGTK runtime libraries from your distro. On
-Debian/Ubuntu this is typically:
+Building the GUI from source also requires the native Tauri development
+packages for your distro. On Debian/Ubuntu this is typically:
 
 ```sh
-sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
 ## CLI
