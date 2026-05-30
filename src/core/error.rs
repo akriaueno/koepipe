@@ -26,6 +26,9 @@ pub enum KoePipeError {
     #[error("configuration error: {0}")]
     Config(String),
 
+    #[error("settings error: {0}")]
+    Settings(String),
+
     #[error("autostart error: {0}")]
     Autostart(String),
 

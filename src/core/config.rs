@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::core::{KoePipeError, PasteFallback, PasteMode, Result};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -26,6 +26,21 @@ impl Config {
             .await
             .map_err(|source| KoePipeError::io(path, source))?;
         toml::from_str(&text).map_err(|err| KoePipeError::Config(err.to_string()))
+    }
+
+    pub fn with_provider_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.provider.api_key = Some(api_key.into());
+        self
+    }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.general.language = language.into();
+        self
+    }
+
+    pub fn with_provider_model(mut self, model: impl Into<String>) -> Self {
+        self.provider.model = model.into();
+        self
     }
 }
 
@@ -71,7 +86,19 @@ pub struct ProviderConfig {
     pub name: String,
     pub base_url: String,
     pub model: String,
-    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            name: "openai-compatible".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-realtime-whisper".to_string(),
+            api_key: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,8 +121,9 @@ impl Default for PasteConfig {
 impl PasteConfig {
     pub fn paste_mode(&self) -> PasteMode {
         match self.mode.as_str() {
+            "auto" => PasteMode::Auto,
             "terminal" => PasteMode::Terminal,
-            "standard" | "auto" => PasteMode::Standard,
+            "standard" => PasteMode::Standard,
             custom => PasteMode::Custom(crate::core::KeyChord {
                 modifiers: Vec::new(),
                 key: custom.to_string(),
@@ -218,7 +246,6 @@ mod tests {
             name = "openai-compatible"
             base_url = "https://api.openai.com/v1"
             model = "gpt-4o-mini-transcribe"
-            api_key_env = "OPENAI_API_KEY"
 
             [paste]
             mode = "auto"
@@ -253,6 +280,7 @@ mod tests {
 
         assert_eq!(config.general.language, "ja");
         assert_eq!(config.provider.name, "openai-compatible");
+        assert_eq!(config.paste.paste_mode(), PasteMode::Auto);
         assert_eq!(config.paste.fallback(), PasteFallback::ClipboardOnly);
         assert!(config.profiles.contains_key("codex"));
         assert_eq!(

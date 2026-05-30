@@ -15,15 +15,43 @@
       </section>
 
       <section class="controls">
-        <label class="field wide">
-          <span>Config</span>
-          <input id="config-path" value="koepipe.toml" autocomplete="off" />
-        </label>
         <button id="check-button" class="secondary">Check</button>
         <button id="record-button" class="primary" data-state="ready">
           <span class="record-dot"></span>
           <span id="record-button-text">Hold Record</span>
         </button>
+      </section>
+
+      <section class="settings-panel">
+        <div class="settings-header">
+          <h2>Settings</h2>
+          <strong id="api-key-status">Unknown</strong>
+        </div>
+        <div class="settings-grid">
+          <label class="field">
+            <span>Provider</span>
+            <select id="provider-select">
+              <option value="openai-compatible">OpenAI</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Model</span>
+            <select id="model-select"></select>
+          </label>
+          <label class="field api-key-field">
+            <span>OpenAI API Key</span>
+            <input id="api-key-input" type="password" autocomplete="off" placeholder="sk-..." />
+          </label>
+          <label class="field">
+            <span>Language</span>
+            <select id="language-select">
+              <option value="ja">Japanese</option>
+              <option value="en">English</option>
+              <option value="auto">Auto</option>
+            </select>
+          </label>
+          <button id="save-api-key" class="secondary">Save</button>
+        </div>
       </section>
 
       <section class="shortcut-strip" id="shortcut-strip">
@@ -49,6 +77,10 @@
             </div>
             <div class="check-row" data-key="hotkey">
               <span>Hotkey Launcher</span>
+              <strong>Unknown</strong>
+            </div>
+            <div class="check-row" data-key="provider_api_key">
+              <span>OpenAI API Key</span>
               <strong>Unknown</strong>
             </div>
           </div>

@@ -2,20 +2,31 @@ use std::{
     env,
     path::PathBuf,
     process::{ExitStatus, Stdio},
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use tempfile::TempDir;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinHandle,
+    time::{sleep, timeout},
 };
 
+use crate::app::{DesktopRuntime, NativeDesktopRuntime, VoiceInputSession, VoiceSession};
 use crate::core::{ActiveApp, ActiveAppDetector, AutostartManager};
 use crate::core::{
     AppStatus, AudioFile, AudioRecorder, Clipboard, Hotkey, HotkeyEvent, HotkeyManager,
-    KoePipeError, Notifier, PasteMode, PermissionChecker, PermissionStatus, Result, TextInjector,
+    KoePipeError, Notifier, PasteFallback, PasteMode, PermissionChecker, PermissionStatus, Result,
+    TextInjector, Transcript,
 };
+use crate::provider::{
+    OpenAiCompatibleTranscriber, REALTIME_WHISPER_MODEL, RealtimeWhisperClient,
+    RealtimeWhisperEvent, RealtimeWhisperReader, RealtimeWhisperWriter,
+};
+use crate::ui::AppShell;
 
 pub struct LinuxAudioRecorder {
     child: Option<Child>,
@@ -196,10 +207,12 @@ impl LinuxPasteInjector {
 #[async_trait]
 impl TextInjector for LinuxPasteInjector {
     async fn paste_at_cursor(&self, mode: PasteMode) -> Result<()> {
+        let mode = resolve_paste_mode(mode).await;
         if command_exists("xdotool") {
             let key = match mode {
                 PasteMode::Standard => "ctrl+v".to_string(),
                 PasteMode::Terminal => "ctrl+shift+v".to_string(),
+                PasteMode::Auto => "ctrl+v".to_string(),
                 PasteMode::Custom(chord) => chord_to_xdotool(&chord.modifiers, &chord.key),
             };
             return spawn_delayed("xdotool", &["key", "--clearmodifiers", &key]).map(|_| ());
@@ -207,7 +220,7 @@ impl TextInjector for LinuxPasteInjector {
 
         if command_exists("wtype") {
             let args = match mode {
-                PasteMode::Standard => vec!["-M", "ctrl", "v", "-m", "ctrl"],
+                PasteMode::Auto | PasteMode::Standard => vec!["-M", "ctrl", "v", "-m", "ctrl"],
                 PasteMode::Terminal => {
                     vec![
                         "-M", "ctrl", "-M", "shift", "v", "-m", "shift", "-m", "ctrl",
@@ -226,6 +239,57 @@ impl TextInjector for LinuxPasteInjector {
             "no paste injector found; install xdotool or wtype".to_string(),
         ))
     }
+}
+
+async fn resolve_paste_mode(mode: PasteMode) -> PasteMode {
+    match mode {
+        PasteMode::Auto if active_window_is_terminal().await => PasteMode::Terminal,
+        PasteMode::Auto => PasteMode::Standard,
+        mode => mode,
+    }
+}
+
+async fn active_window_is_terminal() -> bool {
+    if !command_exists("xdotool") {
+        return false;
+    }
+
+    let output = Command::new("xdotool")
+        .args(["getactivewindow", "getwindowclassname"])
+        .output()
+        .await;
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+
+    let class = String::from_utf8_lossy(&output.stdout);
+    is_terminal_class_name(&class)
+}
+
+fn is_terminal_class_name(class: &str) -> bool {
+    let class = class.to_lowercase();
+    [
+        "alacritty",
+        "foot",
+        "ghostty",
+        "gnome-terminal",
+        "kgx",
+        "kitty",
+        "konsole",
+        "rio",
+        "st",
+        "terminator",
+        "tilix",
+        "urxvt",
+        "wezterm",
+        "xfce4-terminal",
+        "xterm",
+    ]
+    .iter()
+    .any(|terminal| class.contains(terminal))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -327,25 +391,11 @@ pub struct LinuxNotifier;
 
 #[async_trait]
 impl Notifier for LinuxNotifier {
-    async fn show_status(&self, status: AppStatus) -> Result<()> {
-        let message = format!("{status:?}");
-        if command_exists("notify-send") && run_notification("KoePipe", &message).await.is_ok() {
-            return Ok(());
-        }
-
-        eprintln!("koepipe status: {status:?}");
+    async fn show_status(&self, _status: AppStatus) -> Result<()> {
         Ok(())
     }
 
     async fn show_error(&self, error: &KoePipeError) -> Result<()> {
-        if command_exists("notify-send")
-            && run_notification("KoePipe error", &error.to_string())
-                .await
-                .is_ok()
-        {
-            return Ok(());
-        }
-
         eprintln!("koepipe error: {error}");
         Ok(())
     }
@@ -438,6 +488,487 @@ impl ActiveAppDetector for LinuxActiveAppDetector {
     }
 }
 
+#[async_trait]
+impl DesktopRuntime for NativeDesktopRuntime {
+    type Session = LinuxVoiceSession;
+
+    async fn permissions(&self) -> Result<PermissionStatus> {
+        LinuxPermissionChecker.check().await
+    }
+
+    async fn session(&self, config: &crate::core::Config) -> Result<Self::Session> {
+        let clipboard = LinuxClipboard::auto()?;
+        if config.provider.model == REALTIME_WHISPER_MODEL {
+            return Ok(LinuxVoiceSession::Realtime(
+                RealtimeWhisperVoiceSession::new(config.clone(), clipboard),
+            ));
+        }
+
+        let transcriber = OpenAiCompatibleTranscriber::from_config(config)?;
+        Ok(LinuxVoiceSession::File(VoiceInputSession::new(
+            AppShell::new(
+                LinuxAudioRecorder::new(),
+                transcriber,
+                clipboard,
+                LinuxPasteInjector,
+                LinuxNotifier,
+                config,
+            ),
+        )))
+    }
+}
+
+type LinuxFileVoiceSession = VoiceInputSession<
+    LinuxAudioRecorder,
+    OpenAiCompatibleTranscriber,
+    LinuxClipboard,
+    LinuxPasteInjector,
+    LinuxNotifier,
+>;
+
+pub enum LinuxVoiceSession {
+    File(LinuxFileVoiceSession),
+    Realtime(RealtimeWhisperVoiceSession),
+}
+
+#[async_trait]
+impl VoiceSession for LinuxVoiceSession {
+    async fn prepare(&mut self) -> Result<()> {
+        match self {
+            Self::File(session) => session.prepare().await,
+            Self::Realtime(session) => session.prepare().await,
+        }
+    }
+
+    async fn record_for(&mut self, duration: Duration) -> Result<Transcript> {
+        match self {
+            Self::File(session) => session.record_for(duration).await,
+            Self::Realtime(session) => session.record_for(duration).await,
+        }
+    }
+
+    async fn start_recording(&mut self) -> Result<()> {
+        match self {
+            Self::File(session) => session.start_recording().await,
+            Self::Realtime(session) => session.start_recording().await,
+        }
+    }
+
+    async fn stop_and_insert_streaming(
+        &mut self,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript> {
+        match self {
+            Self::File(session) => session.stop_and_insert_streaming(on_delta).await,
+            Self::Realtime(session) => session.stop_and_insert_streaming(on_delta).await,
+        }
+    }
+
+    fn status(&self) -> &AppStatus {
+        match self {
+            Self::File(session) => session.status(),
+            Self::Realtime(session) => session.status(),
+        }
+    }
+}
+
+pub struct RealtimeWhisperVoiceSession {
+    config: crate::core::Config,
+    clipboard: LinuxClipboard,
+    injector: LinuxPasteInjector,
+    notifier: LinuxNotifier,
+    status: AppStatus,
+    recorder: Option<RealtimeRecorderHandle>,
+    preconnected: Option<RealtimeWhisperConnection>,
+}
+
+impl RealtimeWhisperVoiceSession {
+    fn new(config: crate::core::Config, clipboard: LinuxClipboard) -> Self {
+        Self {
+            config,
+            clipboard,
+            injector: LinuxPasteInjector,
+            notifier: LinuxNotifier,
+            status: AppStatus::Idle,
+            recorder: None,
+            preconnected: None,
+        }
+    }
+
+    async fn set_status(&mut self, status: AppStatus) -> Result<()> {
+        self.status = status.clone();
+        self.notifier.show_status(status).await
+    }
+
+    async fn fail(&mut self, error: &KoePipeError) -> Result<()> {
+        self.set_status(AppStatus::Error).await?;
+        self.notifier.show_error(error).await
+    }
+
+    async fn insert_transcript(&mut self, transcript: Transcript) -> Result<Transcript> {
+        self.set_status(AppStatus::CopyingToClipboard).await?;
+        if let Err(err) = self.clipboard.set_text(&transcript.text).await {
+            self.fail(&err).await?;
+            return Err(err);
+        }
+
+        self.set_status(AppStatus::Pasting).await?;
+        if let Err(err) = self
+            .injector
+            .paste_at_cursor(self.config.paste.paste_mode())
+            .await
+        {
+            match self.config.paste.fallback() {
+                PasteFallback::ClipboardOnly => {
+                    self.set_status(AppStatus::ClipboardOnly).await?;
+                    self.notifier.show_error(&err).await?;
+                    return Ok(transcript);
+                }
+                PasteFallback::Error => {
+                    self.fail(&err).await?;
+                    return Err(err);
+                }
+            }
+        }
+
+        self.set_status(AppStatus::Inserted).await?;
+        Ok(transcript)
+    }
+}
+
+#[async_trait]
+impl VoiceSession for RealtimeWhisperVoiceSession {
+    async fn prepare(&mut self) -> Result<()> {
+        if self.preconnected.is_some() || self.recorder.is_some() {
+            return Ok(());
+        }
+
+        self.preconnected = Some(RealtimeWhisperConnection::connect(&self.config).await?);
+        Ok(())
+    }
+
+    async fn record_for(&mut self, duration: Duration) -> Result<Transcript> {
+        self.start_recording().await?;
+        sleep(duration).await;
+        let mut ignore_delta = |_delta: &str| {};
+        self.stop_and_insert_streaming(&mut ignore_delta).await
+    }
+
+    async fn start_recording(&mut self) -> Result<()> {
+        if self.recorder.is_some() {
+            return Err(KoePipeError::Audio(
+                "recording is already running".to_string(),
+            ));
+        }
+
+        self.set_status(AppStatus::Recording).await?;
+        match RealtimeRecorderHandle::start(&self.config, self.preconnected.take()).await {
+            Ok(recorder) => {
+                self.recorder = Some(recorder);
+                Ok(())
+            }
+            Err(err) => {
+                self.fail(&err).await?;
+                Err(err)
+            }
+        }
+    }
+
+    async fn stop_and_insert_streaming(
+        &mut self,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript> {
+        let recorder = self
+            .recorder
+            .take()
+            .ok_or_else(|| KoePipeError::Audio("recording is not running".to_string()))?;
+
+        self.set_status(AppStatus::StoppingRecording).await?;
+        self.set_status(AppStatus::Transcribing).await?;
+        let mut transcript = match recorder.stop_and_finish(&self.config, on_delta).await {
+            Ok(transcript) => transcript,
+            Err(err) => {
+                self.fail(&err).await?;
+                return Err(err);
+            }
+        };
+        transcript.text = transcript.text.trim().to_string();
+        self.insert_transcript(transcript).await
+    }
+
+    fn status(&self) -> &AppStatus {
+        &self.status
+    }
+}
+
+struct RealtimeRecorderHandle {
+    command_tx: UnboundedSender<RealtimeCommand>,
+    output_rx: UnboundedReceiver<RealtimeOutput>,
+    join: JoinHandle<Result<()>>,
+    started_at: Instant,
+}
+
+struct RealtimeWhisperConnection {
+    writer: RealtimeWhisperWriter,
+    reader: RealtimeWhisperReader,
+}
+
+impl RealtimeWhisperConnection {
+    async fn connect(config: &crate::core::Config) -> Result<Self> {
+        let client = RealtimeWhisperClient::from_config(config)?;
+        let (writer, reader) = client.connect().await?;
+        Ok(Self { writer, reader })
+    }
+}
+
+impl RealtimeRecorderHandle {
+    async fn start(
+        config: &crate::core::Config,
+        preconnected: Option<RealtimeWhisperConnection>,
+    ) -> Result<Self> {
+        if !command_exists("ffmpeg") {
+            return Err(KoePipeError::Audio(
+                "gpt-realtime-whisper requires ffmpeg for live 24 kHz PCM capture".to_string(),
+            ));
+        }
+
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "pulse",
+                "-i",
+                "default",
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| KoePipeError::Audio(format!("failed to start `ffmpeg`: {err}")))?;
+
+        sleep(Duration::from_millis(150)).await;
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| KoePipeError::Audio(format!("failed to inspect ffmpeg: {err}")))?
+        {
+            let mut stderr = String::new();
+            if let Some(mut stream) = child.stderr.take() {
+                let _ = stream.read_to_string(&mut stderr).await;
+            }
+            return Err(KoePipeError::Audio(format!(
+                "ffmpeg exited before recording started with status {status}: {}",
+                stderr.trim()
+            )));
+        }
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            return Err(KoePipeError::Audio(
+                "failed to capture ffmpeg stdout".to_string(),
+            ));
+        };
+
+        let connection = match preconnected {
+            Some(connection) => connection,
+            None => match RealtimeWhisperConnection::connect(config).await {
+                Ok(connection) => connection,
+                Err(err) => {
+                    let _ = child.kill().await;
+                    return Err(err);
+                }
+            },
+        };
+        let RealtimeWhisperConnection { writer, reader } = connection;
+
+        let (command_tx, command_rx) = unbounded_channel();
+        let (output_tx, output_rx) = unbounded_channel();
+        let join = tokio::spawn(realtime_recorder_worker(
+            child, stdout, writer, reader, command_rx, output_tx,
+        ));
+
+        Ok(Self {
+            command_tx,
+            output_rx,
+            join,
+            started_at: Instant::now(),
+        })
+    }
+
+    async fn stop_and_finish(
+        mut self,
+        config: &crate::core::Config,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<Transcript> {
+        let _ = self.command_tx.send(RealtimeCommand::Stop);
+        let finish_timeout = realtime_finish_timeout(self.started_at.elapsed());
+        let mut text = String::new();
+
+        loop {
+            match timeout(finish_timeout, self.output_rx.recv()).await {
+                Ok(Some(RealtimeOutput::Delta(delta))) => {
+                    text.push_str(&delta);
+                    on_delta(&delta);
+                }
+                Ok(Some(RealtimeOutput::Completed(transcript))) => {
+                    let _ = self.join.await;
+                    return Ok(Transcript {
+                        text: transcript,
+                        language: transcript_language(config),
+                        duration_ms: None,
+                        provider: "openai-compatible".to_string(),
+                    });
+                }
+                Ok(Some(RealtimeOutput::Error(error))) => {
+                    self.join.abort();
+                    return Err(KoePipeError::Transcription(error));
+                }
+                Ok(None) => {
+                    return match self.join.await {
+                        Ok(Ok(())) if !text.is_empty() => Ok(Transcript {
+                            text,
+                            language: transcript_language(config),
+                            duration_ms: None,
+                            provider: "openai-compatible".to_string(),
+                        }),
+                        Ok(Ok(())) => Err(KoePipeError::Transcription(
+                            "realtime transcription ended without transcript".to_string(),
+                        )),
+                        Ok(Err(err)) => Err(err),
+                        Err(err) => Err(KoePipeError::Transcription(format!(
+                            "realtime worker failed: {err}"
+                        ))),
+                    };
+                }
+                Err(_) => {
+                    self.join.abort();
+                    return Err(KoePipeError::Transcription(
+                        "realtime transcription timed out waiting for completion".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+enum RealtimeCommand {
+    Stop,
+}
+
+enum RealtimeOutput {
+    Delta(String),
+    Completed(String),
+    Error(String),
+}
+
+async fn realtime_recorder_worker(
+    mut child: Child,
+    mut stdout: tokio::process::ChildStdout,
+    mut writer: crate::provider::openai::RealtimeWhisperWriter,
+    mut reader: crate::provider::openai::RealtimeWhisperReader,
+    mut command_rx: UnboundedReceiver<RealtimeCommand>,
+    output_tx: UnboundedSender<RealtimeOutput>,
+) -> Result<()> {
+    let mut buffer = vec![0_u8; 4_800];
+    let mut stopping = false;
+
+    loop {
+        tokio::select! {
+            command = command_rx.recv(), if !stopping => {
+                if matches!(command, Some(RealtimeCommand::Stop) | None) {
+                    stopping = true;
+                    stop_child_and_commit(&mut child, &mut stdout, &mut writer).await?;
+                }
+            }
+            read = stdout.read(&mut buffer), if !stopping => {
+                let read = read.map_err(|err| {
+                    KoePipeError::Audio(format!("failed to read live PCM from ffmpeg: {err}"))
+                })?;
+                if read == 0 {
+                    stopping = true;
+                    writer.commit().await?;
+                    let _ = child.wait().await;
+                } else {
+                    writer.append_audio(&buffer[..read]).await?;
+                }
+            }
+            event = reader.next_event() => {
+                match event {
+                    Ok(RealtimeWhisperEvent::Delta(delta)) => {
+                        let _ = output_tx.send(RealtimeOutput::Delta(delta));
+                    }
+                    Ok(RealtimeWhisperEvent::Completed(transcript)) => {
+                        let _ = output_tx.send(RealtimeOutput::Completed(transcript));
+                        let _ = writer.close().await;
+                        return Ok(());
+                    }
+                    Ok(RealtimeWhisperEvent::Failed(error)) => {
+                        let _ = output_tx.send(RealtimeOutput::Error(error.clone()));
+                        return Err(KoePipeError::Transcription(error));
+                    }
+                    Ok(RealtimeWhisperEvent::Error(error)) => {
+                        let _ = output_tx.send(RealtimeOutput::Error(error.clone()));
+                        return Err(KoePipeError::Transcription(error));
+                    }
+                    Ok(RealtimeWhisperEvent::Other(_)) => {}
+                    Err(err) => {
+                        let _ = output_tx.send(RealtimeOutput::Error(err.to_string()));
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn stop_child_and_commit(
+    child: &mut Child,
+    stdout: &mut tokio::process::ChildStdout,
+    writer: &mut crate::provider::openai::RealtimeWhisperWriter,
+) -> Result<()> {
+    let _ = child.start_kill();
+
+    let mut buffer = vec![0_u8; 4_800];
+    loop {
+        match timeout(Duration::from_millis(300), stdout.read(&mut buffer)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(read)) => writer.append_audio(&buffer[..read]).await?,
+            Ok(Err(err)) => {
+                return Err(KoePipeError::Audio(format!(
+                    "failed to drain live PCM from ffmpeg: {err}"
+                )));
+            }
+            Err(_) => break,
+        }
+    }
+
+    let _ = child.wait().await;
+    writer.commit().await
+}
+
+fn realtime_finish_timeout(recording_duration: Duration) -> Duration {
+    Duration::from_secs(30 + recording_duration.as_secs().saturating_mul(2))
+}
+
+fn transcript_language(config: &crate::core::Config) -> Option<String> {
+    let language = config.general.language.trim();
+    if language.is_empty() || language == "auto" {
+        None
+    } else {
+        Some(language.to_string())
+    }
+}
+
 async fn write_stdin(program: &str, args: &[&str], text: &str) -> Result<()> {
     let mut child = Command::new(program)
         .args(args)
@@ -496,20 +1027,6 @@ fn spawn_delayed(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-async fn run_notification(title: &str, message: &str) -> Result<()> {
-    let output = Command::new("notify-send")
-        .args([title, message])
-        .output()
-        .await
-        .map_err(|err| KoePipeError::Notification(format!("failed to run `notify-send`: {err}")))?;
-    process_result(
-        "notify-send",
-        output.status,
-        output.stderr,
-        KoePipeError::Notification,
-    )
-}
-
 fn process_result(
     program: &str,
     status: ExitStatus,
@@ -554,4 +1071,18 @@ fn chord_to_xdotool(modifiers: &[String], key: &str) -> String {
     let mut parts = modifiers.iter().map(String::as_str).collect::<Vec<_>>();
     parts.push(key);
     parts.join("+")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_common_terminal_window_classes() {
+        assert!(is_terminal_class_name("Alacritty"));
+        assert!(is_terminal_class_name("org.wezfurlong.wezterm"));
+        assert!(is_terminal_class_name("gnome-terminal-server"));
+        assert!(!is_terminal_class_name("Google-chrome"));
+        assert!(!is_terminal_class_name("Code"));
+    }
 }

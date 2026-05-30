@@ -30,7 +30,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -42,6 +43,7 @@ input {
 
 .status-panel,
 .controls,
+.settings-panel,
 .readiness,
 .session,
 .log-panel {
@@ -88,10 +90,52 @@ h2 {
 
 .controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 112px 190px;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 0.34fr);
   gap: 12px;
   padding: 16px;
   border-top: 0;
+}
+
+.settings-panel {
+  padding: 16px;
+  border-top: 0;
+}
+
+.settings-header,
+.settings-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 150px 112px;
+  gap: 12px;
+  align-items: end;
+}
+
+.settings-header {
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.api-key-field {
+  grid-column: 1 / 4;
+}
+
+#api-key-status {
+  justify-self: end;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #11130f;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#api-key-status.saved {
+  border-color: rgba(128, 224, 112, 0.45);
+  color: var(--ok);
+}
+
+#api-key-status.missing {
+  border-color: rgba(255, 113, 103, 0.45);
+  color: var(--danger);
 }
 
 .shortcut-strip {
@@ -145,7 +189,8 @@ h2 {
   font-size: 12px;
 }
 
-input {
+input,
+select {
   width: 100%;
   min-height: 42px;
   border: 1px solid var(--line);
@@ -156,7 +201,8 @@ input {
   outline: none;
 }
 
-input:focus {
+input:focus,
+select:focus {
   border-color: var(--accent);
 }
 
@@ -351,8 +397,14 @@ dd {
 
   .status-panel,
   .controls,
+  .settings-header,
+  .settings-grid,
   .grid {
     grid-template-columns: 1fr;
+  }
+
+  .api-key-field {
+    grid-column: auto;
   }
 
   .status-panel {

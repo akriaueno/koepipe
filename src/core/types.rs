@@ -44,6 +44,7 @@ pub enum AppStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteMode {
+    Auto,
     Standard,
     Terminal,
     Custom(KeyChord),
