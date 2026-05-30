@@ -2,7 +2,10 @@ use std::{path::PathBuf, time::Duration};
 
 use clap::{Parser, Subcommand};
 use koepipe::{
-    app::{DesktopRuntime, NativeDesktopRuntime, report_record_result, transcriber_from_config},
+    app::{
+        DesktopRuntime, NativeDesktopRuntime, VoiceSession, report_record_result,
+        transcriber_from_config,
+    },
     core::{AudioFile, Config, Result, Transcriber},
     settings::SettingsStore,
 };
@@ -14,6 +17,24 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::Mutex;
 
 type Runtime = NativeDesktopRuntime;
+
+#[cfg(feature = "gui")]
+const OPENAI_PROVIDER: &str = "openai-compatible";
+const OPENAI_TRANSCRIPTION_MODELS: &[&str] = &[
+    "gpt-realtime-whisper",
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe-2025-12-15",
+];
+
+#[cfg(feature = "gui")]
+const OPENAI_MODEL_OPTIONS: &[(&str, &str)] = &[
+    ("gpt-realtime-whisper", "GPT Realtime Whisper"),
+    ("gpt-4o-transcribe", "GPT-4o Transcribe"),
+    (
+        "gpt-4o-mini-transcribe-2025-12-15",
+        "GPT-4o mini Transcribe 2025-12-15",
+    ),
+];
 
 #[derive(Debug, Parser)]
 #[command(name = "koepipe")]
@@ -101,10 +122,19 @@ fn gui_config_with_saved_settings(settings: &SettingsStore) -> Result<Config> {
 
 fn config_with_saved_settings(config: Config, settings: &SettingsStore) -> Result<Config> {
     let mut config = config.with_provider_api_key(require_saved_api_key(settings)?);
+    if let Some(model) = settings.model()?
+        && is_supported_openai_transcription_model(&model)
+    {
+        config = config.with_provider_model(model);
+    }
     if let Some(language) = settings.language()? {
         config = config.with_language(language);
     }
     Ok(config)
+}
+
+fn is_supported_openai_transcription_model(model: &str) -> bool {
+    OPENAI_TRANSCRIPTION_MODELS.contains(&model)
 }
 
 fn require_saved_api_key(settings: &SettingsStore) -> Result<String> {
@@ -124,17 +154,26 @@ struct PermissionReport {
     hotkey: bool,
     provider_api_key: bool,
     ready: bool,
+    shortcut_registered: bool,
     missing: Vec<String>,
 }
 
 #[cfg(feature = "gui")]
 #[derive(Debug, serde::Serialize)]
 struct ProviderSettingsReport {
+    provider: String,
     base_url: String,
     model: String,
+    models: Vec<ModelOption>,
     language: String,
     has_api_key: bool,
-    database_path: String,
+}
+
+#[cfg(feature = "gui")]
+#[derive(Debug, serde::Serialize)]
+struct ModelOption {
+    value: String,
+    label: String,
 }
 
 #[cfg(feature = "gui")]
@@ -148,13 +187,19 @@ struct RecordReport {
 #[cfg(feature = "gui")]
 struct GuiState {
     shortcut: String,
+    shortcut_registered: std::sync::Arc<std::sync::atomic::AtomicBool>,
     runtime: Runtime,
     settings: SettingsStore,
+    prepared: Mutex<Option<ManagedSession>>,
     recording: Mutex<Option<ManagedSession>>,
 }
 
 #[cfg(feature = "gui")]
 const GUI_RECORD_STARTED: &str = "koepipe-record-started";
+#[cfg(feature = "gui")]
+const GUI_RECORD_STARTING: &str = "koepipe-record-starting";
+#[cfg(feature = "gui")]
+const GUI_RECORD_PREPARED: &str = "koepipe-record-prepared";
 #[cfg(feature = "gui")]
 const GUI_RECORD_STOPPING: &str = "koepipe-record-stopping";
 #[cfg(feature = "gui")]
@@ -189,20 +234,31 @@ async fn provider_settings(
     state: State<'_, GuiState>,
 ) -> std::result::Result<ProviderSettingsReport, String> {
     let config = Config::default();
+    let saved_model = state.settings.model().map_err(|err| err.to_string())?;
+    let model = saved_model
+        .filter(|model| is_supported_openai_transcription_model(model))
+        .unwrap_or(config.provider.model);
     let language = state
         .settings
         .language()
         .map_err(|err| err.to_string())?
         .unwrap_or(config.general.language);
     Ok(ProviderSettingsReport {
+        provider: OPENAI_PROVIDER.to_string(),
         base_url: config.provider.base_url,
-        model: config.provider.model,
+        model,
+        models: OPENAI_MODEL_OPTIONS
+            .iter()
+            .map(|(value, label)| ModelOption {
+                value: (*value).to_string(),
+                label: (*label).to_string(),
+            })
+            .collect(),
         language,
         has_api_key: state
             .settings
             .has_api_key()
             .map_err(|err| err.to_string())?,
-        database_path: state.settings.path().display().to_string(),
     })
 }
 
@@ -210,9 +266,17 @@ async fn provider_settings(
 #[tauri::command]
 async fn save_provider_settings(
     state: State<'_, GuiState>,
+    provider: String,
+    model: String,
     api_key: String,
     language: String,
 ) -> std::result::Result<ProviderSettingsReport, String> {
+    if provider != OPENAI_PROVIDER {
+        return Err("only OpenAI is supported".to_string());
+    }
+    if !is_supported_openai_transcription_model(&model) {
+        return Err(format!("unsupported OpenAI model `{model}`"));
+    }
     if !api_key.trim().is_empty() {
         state
             .settings
@@ -221,8 +285,13 @@ async fn save_provider_settings(
     }
     state
         .settings
+        .save_model(&model)
+        .map_err(|err| err.to_string())?;
+    state
+        .settings
         .save_language(&language)
         .map_err(|err| err.to_string())?;
+    *state.prepared.lock().await = None;
     provider_settings(state).await
 }
 
@@ -241,6 +310,15 @@ async fn check_environment(
         .map_err(|err| err.to_string())?;
     let ready = status.is_ready() && provider_api_key;
     let mut missing = status.missing;
+    let shortcut_registered = state
+        .shortcut_registered
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if !shortcut_registered {
+        missing.push(format!(
+            "global shortcut `{}` was not registered; bind it in your desktop settings or check terminal logs",
+            state.shortcut
+        ));
+    }
     if !provider_api_key {
         missing.push("OpenAI API key in Settings".to_string());
     }
@@ -248,11 +326,35 @@ async fn check_environment(
         microphone: status.microphone,
         clipboard: status.clipboard,
         paste_injection: status.paste_injection,
-        hotkey: status.hotkey,
+        hotkey: status.hotkey && shortcut_registered,
         provider_api_key,
-        ready,
+        ready: ready && shortcut_registered,
+        shortcut_registered,
         missing,
     })
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn prepare_recording(state: State<'_, GuiState>) -> std::result::Result<(), String> {
+    let mut prepared = state.prepared.lock().await;
+    if prepared.is_some() || state.recording.lock().await.is_some() {
+        return Ok(());
+    }
+
+    let config = gui_config_with_saved_settings(&state.settings).map_err(|err| err.to_string())?;
+    if config.provider.model != "gpt-realtime-whisper" {
+        return Ok(());
+    }
+
+    let mut session = state
+        .runtime
+        .session(&config)
+        .await
+        .map_err(|err| err.to_string())?;
+    session.prepare().await.map_err(|err| err.to_string())?;
+    *prepared = Some(session);
+    Ok(())
 }
 
 #[cfg(feature = "gui")]
@@ -272,17 +374,23 @@ async fn stop_recording(
 
 #[cfg(feature = "gui")]
 async fn begin_recording(state: &GuiState) -> std::result::Result<(), String> {
+    let mut prepared = state.prepared.lock().await;
     let mut recording = state.recording.lock().await;
     if recording.is_some() {
         return Ok(());
     }
 
-    let config = gui_config_with_saved_settings(&state.settings).map_err(|err| err.to_string())?;
-    let mut session = state
-        .runtime
-        .session(&config)
-        .await
-        .map_err(|err| err.to_string())?;
+    let mut session = if let Some(session) = prepared.take() {
+        session
+    } else {
+        let config =
+            gui_config_with_saved_settings(&state.settings).map_err(|err| err.to_string())?;
+        state
+            .runtime
+            .session(&config)
+            .await
+            .map_err(|err| err.to_string())?
+    };
     session
         .start_recording()
         .await
@@ -321,14 +429,19 @@ async fn finish_recording(
 
 #[cfg(feature = "gui")]
 fn run_gui() -> Result<()> {
+    let _lock = GuiSingleInstanceLock::acquire()?;
     let settings = SettingsStore::open_default()?;
     let shortcut = Config::default().hotkey.toggle;
+    let shortcut_registered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shortcut_registered_for_state = shortcut_registered.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(GuiState {
             shortcut: shortcut.clone(),
+            shortcut_registered: shortcut_registered_for_state,
             runtime: Runtime::default(),
             settings,
+            prepared: Mutex::new(None),
             recording: Mutex::new(None),
         })
         .setup(move |app| {
@@ -342,10 +455,12 @@ fn run_gui() -> Result<()> {
                         ShortcutState::Pressed => {
                             eprintln!("koepipe shortcut pressed: {shortcut}");
                             tauri::async_runtime::spawn(async move {
-                                emit_gui(&app, GUI_RECORD_STARTED, &shortcut);
+                                emit_gui(&app, GUI_RECORD_STARTING, &shortcut);
                                 let state = app.state::<GuiState>();
                                 match begin_recording(&state).await {
-                                    Ok(()) => {}
+                                    Ok(()) => {
+                                        emit_gui(&app, GUI_RECORD_STARTED, &shortcut);
+                                    }
                                     Err(error) => {
                                         emit_gui(&app, GUI_RECORD_ERROR, error);
                                     }
@@ -371,8 +486,25 @@ fn run_gui() -> Result<()> {
                 },
             );
 
-            if let Err(err) = register_result {
-                eprintln!("koepipe warning: failed to register shortcut `{shortcut}`: {err}");
+            match register_result {
+                Ok(()) => {
+                    shortcut_registered.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let handle = app.handle().clone();
+                    emit_gui(
+                        &handle,
+                        GUI_RECORD_PREPARED,
+                        format!("Shortcut {shortcut} registered"),
+                    );
+                }
+                Err(err) => {
+                    eprintln!("koepipe warning: failed to register shortcut `{shortcut}`: {err}");
+                    let handle = app.handle().clone();
+                    emit_gui(
+                        &handle,
+                        GUI_RECORD_ERROR,
+                        format!("failed to register shortcut `{shortcut}`: {err}"),
+                    );
+                }
             }
 
             Ok(())
@@ -382,11 +514,73 @@ fn run_gui() -> Result<()> {
             provider_settings,
             save_provider_settings,
             check_environment,
+            prepare_recording,
             start_recording,
             stop_recording
         ])
         .run(tauri::generate_context!())
         .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))
+}
+
+#[cfg(feature = "gui")]
+struct GuiSingleInstanceLock {
+    path: PathBuf,
+}
+
+#[cfg(feature = "gui")]
+impl GuiSingleInstanceLock {
+    fn acquire() -> Result<Self> {
+        let path = std::env::temp_dir().join("koepipe-gui.lock");
+        let pid = std::process::id();
+
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                writeln!(file, "{pid}")
+                    .map_err(|err| koepipe::core::KoePipeError::Config(err.to_string()))?;
+                Ok(Self { path })
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                let running = existing
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .is_some_and(process_is_running);
+                if running {
+                    return Err(koepipe::core::KoePipeError::Config(format!(
+                        "KoePipe GUI is already running with pid {}",
+                        existing.trim()
+                    )));
+                }
+
+                let _ = std::fs::remove_file(&path);
+                Self::acquire()
+            }
+            Err(err) => Err(koepipe::core::KoePipeError::Config(err.to_string())),
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+impl Drop for GuiSingleInstanceLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(all(feature = "gui", target_os = "linux"))]
+fn process_is_running(pid: u32) -> bool {
+    std::path::Path::new("/proc").join(pid.to_string()).exists()
+}
+
+#[cfg(all(feature = "gui", not(target_os = "linux")))]
+fn process_is_running(_pid: u32) -> bool {
+    false
 }
 
 #[cfg(not(feature = "gui"))]

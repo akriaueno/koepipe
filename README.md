@@ -9,15 +9,15 @@ Early prototype. The Linux path is the active target.
 
 ## Setup
 
-For the GUI, save your OpenAI API key and transcription language in the
-Settings panel. KoePipe stores them in an embedded SQLite database under your
-user data directory.
+For the GUI, choose the OpenAI transcription model, then save your OpenAI API
+key and transcription language in the Settings panel. KoePipe stores them in an
+embedded SQLite database under your user data directory.
 
 Install Linux runtime tools as needed.
 
 ```sh
-# audio: one of these
-parecord  # or arecord / ffmpeg
+# audio
+ffmpeg  # required for GPT Realtime Whisper
 
 # clipboard / paste
 wl-copy wl-paste  # Wayland
@@ -84,5 +84,5 @@ usage, edit `koepipe.toml`. The default provider is:
 [provider]
 name = "openai-compatible"
 base_url = "https://api.openai.com/v1"
-model = "gpt-4o-mini-transcribe"
+model = "gpt-realtime-whisper"
 ```

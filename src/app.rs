@@ -59,6 +59,10 @@ pub trait DesktopRuntime: Send + Sync {
 
 #[async_trait]
 pub trait VoiceSession: Send {
+    async fn prepare(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     async fn record_for(&mut self, duration: Duration) -> Result<Transcript>;
 
     async fn start_recording(&mut self) -> Result<()>;
@@ -80,6 +84,10 @@ where
     I: crate::core::TextInjector + 'static,
     N: crate::core::Notifier + 'static,
 {
+    async fn prepare(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     async fn record_for(&mut self, duration: Duration) -> Result<Transcript> {
         VoiceInputSession::record_for(self, duration).await
     }
@@ -125,6 +133,12 @@ pub struct UnsupportedVoiceSession;
 
 #[async_trait]
 impl VoiceSession for UnsupportedVoiceSession {
+    async fn prepare(&mut self) -> Result<()> {
+        Err(crate::core::KoePipeError::Unsupported(
+            "this platform does not have a native KoePipe runtime yet".to_string(),
+        ))
+    }
+
     async fn record_for(&mut self, _duration: Duration) -> Result<Transcript> {
         Err(crate::core::KoePipeError::Unsupported(
             "this platform does not have a native KoePipe runtime yet".to_string(),

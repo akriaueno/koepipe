@@ -104,7 +104,7 @@ h2 {
 .settings-header,
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 170px 112px;
+  grid-template-columns: 150px minmax(0, 1fr) 150px 112px;
   gap: 12px;
   align-items: end;
 }
@@ -112,6 +112,10 @@ h2 {
 .settings-header {
   align-items: center;
   margin-bottom: 12px;
+}
+
+.api-key-field {
+  grid-column: 1 / 4;
 }
 
 #api-key-status {
@@ -132,23 +136,6 @@ h2 {
 #api-key-status.missing {
   border-color: rgba(255, 113, 103, 0.45);
   color: var(--danger);
-}
-
-.provider-details {
-  display: grid;
-  gap: 8px;
-  margin: 12px 0 0;
-}
-
-.provider-details div {
-  min-height: 30px;
-  padding: 0;
-  background: transparent;
-}
-
-.provider-details dd {
-  max-width: 70%;
-  overflow-wrap: anywhere;
 }
 
 .shortcut-strip {
@@ -328,17 +315,6 @@ dl div {
   background: #11130f;
 }
 
-.provider-details {
-  margin-top: 12px;
-}
-
-.provider-details div {
-  min-height: 30px;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
 .check-row strong,
 dd {
   margin: 0;
@@ -425,6 +401,10 @@ dd {
   .settings-grid,
   .grid {
     grid-template-columns: 1fr;
+  }
+
+  .api-key-field {
+    grid-column: auto;
   }
 
   .status-panel {

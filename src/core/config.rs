@@ -37,6 +37,11 @@ impl Config {
         self.general.language = language.into();
         self
     }
+
+    pub fn with_provider_model(mut self, model: impl Into<String>) -> Self {
+        self.provider.model = model.into();
+        self
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -90,7 +95,7 @@ impl Default for ProviderConfig {
         Self {
             name: "openai-compatible".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
-            model: "gpt-4o-mini-transcribe".to_string(),
+            model: "gpt-realtime-whisper".to_string(),
             api_key: None,
         }
     }
@@ -116,8 +121,9 @@ impl Default for PasteConfig {
 impl PasteConfig {
     pub fn paste_mode(&self) -> PasteMode {
         match self.mode.as_str() {
+            "auto" => PasteMode::Auto,
             "terminal" => PasteMode::Terminal,
-            "standard" | "auto" => PasteMode::Standard,
+            "standard" => PasteMode::Standard,
             custom => PasteMode::Custom(crate::core::KeyChord {
                 modifiers: Vec::new(),
                 key: custom.to_string(),
@@ -274,6 +280,7 @@ mod tests {
 
         assert_eq!(config.general.language, "ja");
         assert_eq!(config.provider.name, "openai-compatible");
+        assert_eq!(config.paste.paste_mode(), PasteMode::Auto);
         assert_eq!(config.paste.fallback(), PasteFallback::ClipboardOnly);
         assert!(config.profiles.contains_key("codex"));
         assert_eq!(

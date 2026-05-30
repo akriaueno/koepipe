@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::core::{KoePipeError, Result};
 
 const API_KEY_NAME: &str = "provider.api_key";
+const MODEL_NAME: &str = "provider.model";
 const LANGUAGE_NAME: &str = "general.language";
 
 #[derive(Clone, Debug)]
@@ -73,6 +74,19 @@ impl SettingsStore {
             )
             .map_err(settings_error)?;
         Ok(())
+    }
+
+    pub fn model(&self) -> Result<Option<String>> {
+        self.setting(MODEL_NAME)
+    }
+
+    pub fn save_model(&self, model: &str) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(KoePipeError::Settings("model cannot be empty".to_string()));
+        }
+
+        self.save_setting(MODEL_NAME, model)
     }
 
     pub fn language(&self) -> Result<Option<String>> {
@@ -188,6 +202,23 @@ mod tests {
         assert_eq!(
             reopened.language().expect("read language"),
             Some("en".to_string())
+        );
+    }
+
+    #[test]
+    fn persists_model_in_sqlite() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("settings.sqlite3");
+
+        let store = SettingsStore::open(&path).expect("open settings");
+        assert_eq!(store.model().expect("read missing model"), None);
+
+        store.save_model(" gpt-4o-transcribe ").expect("save model");
+
+        let reopened = SettingsStore::open(&path).expect("reopen settings");
+        assert_eq!(
+            reopened.model().expect("read model"),
+            Some("gpt-4o-transcribe".to_string())
         );
     }
 }

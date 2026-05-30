@@ -29,6 +29,16 @@
         </div>
         <div class="settings-grid">
           <label class="field">
+            <span>Provider</span>
+            <select id="provider-select">
+              <option value="openai-compatible">OpenAI</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Model</span>
+            <select id="model-select"></select>
+          </label>
+          <label class="field api-key-field">
             <span>OpenAI API Key</span>
             <input id="api-key-input" type="password" autocomplete="off" placeholder="sk-..." />
           </label>
@@ -42,16 +52,6 @@
           </label>
           <button id="save-api-key" class="secondary">Save</button>
         </div>
-        <dl class="provider-details">
-          <div>
-            <dt>Model</dt>
-            <dd id="provider-model">-</dd>
-          </div>
-          <div>
-            <dt>Database</dt>
-            <dd id="settings-database">-</dd>
-          </div>
-        </dl>
       </section>
 
       <section class="shortcut-strip" id="shortcut-strip">
